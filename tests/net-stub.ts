@@ -32,7 +32,7 @@ export class StubSim implements BattleSimApi {
       if (!u.alive) { u.state = 'dead'; this.ev.push({ t: 'shatter', unit: u.index }); }
     }
     const left = [0, 1].map(s => this.units.reduce((n, u) => n + (u.side === s ? u.alive : 0), 0)); this.balance = left[0] / Math.max(1, left[0] + left[1]); for (const s of [0, 1] as const) { const h = this.heroes[s], i = this.inputs[s]; if (h) { S.x[h.soldier] += i.mx * 5 * dt; S.z[h.soldier] += i.mz * 5 * dt; } }
-    if (left[0] < 40 || left[1] < 40) this.over(left[0] >= left[1] ? 0 : 1);
+    if (left[0] < 40 || left[1] < 40) { const w = left[0] >= left[1] ? 0 : 1; for (const u of this.units) if (u.side !== w && u.alive) { u.state = 'routing'; this.ev.push({ t: 'rout', unit: u.index }); } this.over(w); }
   }
   private over(w: 0 | 1) { if (this.phase === 'over') return; this.phase = 'over'; this.winner = w; this.ev.push({ t: 'end', winner: w }); }
   order(o: BattleOrder, side: 0 | 1) { this.orders.push([o, side]); if (o.t === 'formation') for (const i of o.units) if (this.units[i]?.side === side) this.units[i].formation = o.formation; }

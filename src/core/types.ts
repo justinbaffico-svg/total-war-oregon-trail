@@ -132,7 +132,7 @@ export interface Army {
 export interface RegionState {
   id: string; owner: FactionId; pop: number /* thousands */; order: number /* 0..100 */; growth: number;
   buildings: Partial<Record<ChainId, number>>; queue: { chain: ChainId; turns: number } | null;
-  recruit: { unit: string; turns: number }[]; garrison: UnitInst[]; damage: number; tax: 0 | 1 | 2 | 3;
+  recruit: { unit: string; turns: number; /** scrip actually spent, for refunds */ paid?: number }[]; garrison: UnitInst[]; damage: number; tax: 0 | 1 | 2 | 3;
 }
 export type Treaty = 'war' | 'peace' | 'nap' | 'trade' | 'alliance' | 'vassal' | 'overlord';
 export interface Relation { score: number; treaty: Treaty; trade: boolean; since: number; truceUntil: number; mood: string[]; /** sim-internal: recent incidents that colour the mood until they expire */ events?: { text: string; v: number; until: number }[] }

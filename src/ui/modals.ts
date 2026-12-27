@@ -15,7 +15,7 @@ const place = (s: BattleSetup) => REGION[s.region]?.name ?? 'Nowhere, Nevada';
 /* ───────── battle offer ───────── */
 export function showBattleOffer(root: HTMLElement, p: P<'battle'>, g: GameApi): Promise<'fight' | 'auto' | 'retreat'> {
   return new Promise(res => {
-    const s = p.setup, me = s.playerSide ?? 0, you = s.sides[me], them = s.sides[1 - me], W = WEATHER[s.weather], a = worth(you), b = worth(them), share = a / Math.max(1, a + b), odds = Math.round(p.odds * 100), attack = me === 0;
+    const s = p.setup, me = s.playerSide ?? 0, you = s.sides[me], them = s.sides[1 - me], W = WEATHER[s.weather], a = worth(you), b = worth(them), share = Math.min(.92, Math.max(.08, p.odds * .6 + .4 * a / Math.max(1, a + b))), odds = Math.round(p.odds * 100), attack = me === 0;
     const pick = (r: 'fight' | 'auto' | 'retreat') => { l.close(); removeEventListener('keydown', key); g.audio.sfx(r === 'retreat' ? 'march' : 'horn'); res(r); };
     const side = (x: SideSetup, cls: string, who: string) => h('section.bo-side', { class: cls, style: factionVars(x.faction) }, h('header', null, h('div.bo-face', null, face(x, cls === 'them' ? 'angry' : 'calm'), h('span.bo-crest', null, crest(x.faction))), h('div', null, h('span.bo-who', null, who), h('h3', null, x.name), h('p', null, x.general ? `${x.general.name}, level ${x.general.level}` : 'No general'), h('p.num', null, `${fmt(men(x))} soldiers, ${x.units.length} units`))), h('div.cards.wrap', null, x.units.map(u => unitCard(u, { color: FACTION[x.faction].color }))));
     const fact = (i: string, n: string, t: string) => tip(h('span.chip', null, ico(i), n), t);

@@ -8,7 +8,7 @@ import { trailGoal } from './hudutil';
 export function startTutorial(hud: CampaignHUD): () => void {
   const goal = REGION[trailGoal(hud.g.sim.state.player)].name, order = isTouch ? 'Tap the ground' : 'Right-click the ground';
   const steps: [string, string, string][] = [
-    ['', 'Morning, traveler', `I am the last park ranger with a working radio. You win by holding 26 regions, or by walking your wagon party into ${goal} alive. I would start with one town.`],
+    ['', 'Morning, traveler', `I am the last park ranger with a working radio. You win by holding 26 regions, or by holding 8 and walking your wagon party into ${goal} alive. I would start with one town.`],
     ['.ctx-in', 'This is your army', `${order} to march. The bar shows how far it can go this month. Roads are quick; mountains are an attitude problem.`],
     ['.beam .res', 'Money, food, clout', `${isTouch ? 'Hold your finger on' : 'Hover over'} any number to see exactly where it comes from. Food keeps armies alive. Clout pays for schemes.`],
     ['.p-research', 'Pick something to learn', 'An empty research slot is a wasted month. Washing Your Hands is not glamorous. It is, however, correct.'],

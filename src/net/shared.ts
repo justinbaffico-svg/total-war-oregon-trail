@@ -9,7 +9,7 @@ import { REGION } from '../data/regions';
 
 /* ───────────── limits ───────────── */
 export const BUDGET_DEFAULT = 6000, BUDGET_MIN = 2000, BUDGET_MAX = 12000, MAX_UNITS = 14;
-export const DEPLOY_SECONDS = 60, MATCH_GRACE_MS = 20_000, LOBBY_GRACE_MS = 30_000, COUNTDOWN_MS = 3000, REPORT_MS = 15_000;
+export const DEPLOY_SECONDS = 60, MATCH_GRACE_MS = 20_000, LOBBY_GRACE_MS = 30_000, COUNTDOWN_MS = 3000, REPORT_MS = 15_000, /** both battlefields must be up by then */ INIT_MS = 60_000, /** nothing lasts longer than this */ MATCH_LIFE_MS = 40 * 60_000;
 export const MAX_SPECTATORS = 8, MAX_JSON = 16_384, MAX_BIN = 65_536;
 export const WEATHERS: Weather[] = ['clear', 'rain', 'snow', 'dust', 'fog', 'smoke'];
 export const BOARDS: BoardId[] = ['campaign', 'daily', 'hunt', 'elo'];
@@ -69,7 +69,8 @@ export const matchWindow = (sec: number) => sec > 24 ? Infinity : 80 + sec * 30;
 
 /* ───────────── days ───────────── */
 export const isDay = (d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d + 'T00:00:00Z'));
-export const dayOk = (d: string, now: number) => isDay(d) && Math.abs(Date.parse(d + 'T12:00:00Z') - (Math.floor(now / 864e5) * 864e5 + 432e5)) <= 864e5;
+/** today (UTC), or yesterday for half an hour past midnight so a battle in progress still counts */
+export const dayOk = (d: string, now: number) => isDay(d) && (d === new Date(now).toISOString().slice(0, 10) || d === new Date(now - 30 * 60e3).toISOString().slice(0, 10));
 
 /* ───────────── armies and rooms ───────────── */
 export const armyCost = (units: string[]) => units.reduce((s, u) => s + (UNIT[u]?.cost ?? 0), 0);
@@ -103,18 +104,18 @@ export const isFaction = (f: unknown): f is FactionId => typeof f === 'string' &
 /* ───────────── wire messages ───────────── */
 export type Role = 'host' | 'guest' | 'spec';
 export interface SeatPub { name: string; elo: number; army: ArmyList | null; ready: boolean; connected: boolean }
-export interface MatchOutcome { winner: 'host' | 'guest' | null; reason: 'agreed' | 'forfeit' | 'disputed'; elo?: { host: { before: number; after: number }; guest: { before: number; after: number } }; note?: string }
-export interface RoomPub { code: string; ranked: boolean; public: boolean; phase: 'lobby' | 'countdown' | 'playing'; opts: RoomOpts; seed: number; match: number; host: SeatPub | null; guest: SeatPub | null; spectators: number; last: MatchOutcome | null }
+export interface MatchOutcome { winner: 'host' | 'guest' | null; reason: 'agreed' | 'forfeit' | 'disputed' | 'aborted'; elo?: { host: { before: number; after: number }; guest: { before: number; after: number } }; note?: string }
+export interface RoomPub { code: string; ranked: boolean; public: boolean; phase: 'lobby' | 'countdown' | 'playing'; /** battlefield revision: goes up whenever the host changes something */ rev: number; opts: RoomOpts; seed: number; match: number; /** unique id of the current match; every report names it */ id: string; host: SeatPub | null; guest: SeatPub | null; spectators: number; last: MatchOutcome | null }
 export interface OpenRoom { code: string; host: string; elo: number; faction: FactionId | null; mode: 'field' | 'siege'; region: string; budget: number; players: number; phase: RoomPub['phase'] }
 
 /** client → room */
 export type ToRoom =
-  | { t: 'hello'; id: string; token: string; name?: string; spec?: boolean } | { t: 'army'; army: ArmyList } | { t: 'opts'; opts: Partial<RoomOpts> } | { t: 'public'; on: boolean } | { t: 'ready'; on: boolean }
-  | { t: 'relay'; d: unknown } | { t: 'report'; match: number; winner: 0 | 1 } | { t: 'emote'; i: number } | { t: 'leave' };
+  | { t: 'hello'; id: string; token: string; name?: string; spec?: boolean } | { t: 'army'; army: ArmyList } | { t: 'opts'; opts: Partial<RoomOpts> } | { t: 'public'; on: boolean } | { t: 'ready'; on: boolean; /** the battlefield revision the player was looking at */ rev?: number }
+  | { t: 'relay'; d: unknown } | { t: 'live'; id: string } | { t: 'abort'; id: string; why?: string } | { t: 'report'; id: string; /** null = I cannot vouch for this ending */ winner: 0 | 1 | null } | { t: 'emote'; i: number } | { t: 'leave' };
 /** room → client */
 export type FromRoom =
   | { t: 'room'; you: Role; room: RoomPub } | { t: 'countdown'; ms: number } | { t: 'start'; room: RoomPub } | { t: 'relay'; from: Role; d: unknown }
-  | { t: 'peer'; role: 'host' | 'guest'; connected: boolean; graceMs: number } | { t: 'forfeit'; match: number; winner: 0 | 1 } | { t: 'outcome'; match: number; outcome: MatchOutcome }
+  | { t: 'peer'; role: 'host' | 'guest'; connected: boolean; graceMs: number } | { t: 'forfeit'; id: string; winner: 0 | 1 } | { t: 'outcome'; id: string; outcome: MatchOutcome } | { t: 'abort'; id: string; reason: string } | { t: 'reported'; id: string }
   | { t: 'emote'; from: 'host' | 'guest'; i: number } | { t: 'error'; reason: string; fatal?: boolean };
 /** client → lobby */
 export type ToLobby = { t: 'hello'; id: string; token: string; name?: string } | { t: 'queue' } | { t: 'dequeue' };

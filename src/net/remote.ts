@@ -6,12 +6,12 @@ import { Anim, type BUnit, type BattleEvent, type BattleField, type BattleOrder,
 import { UNIT } from '@/data/units';
 import { angDiff, clamp } from '@/core/math';
 import { DEPLOY_SECONDS } from './shared';
-import { FORMATIONS, F_PARITY, F_SHOW, PHASES, STATES, SnapDecoder, SnapEncoder, angle8, decodeInput, describe, emptyInput, encodeInput, fieldPrint, type BattleInit, type Snapshot, type UnitWire } from './codec';
+import { FORMATIONS, F_PARITY, F_SHOW, PHASES, U_GONE, STATES, SnapDecoder, SnapEncoder, angle8, decodeInput, describe, emptyInput, encodeInput, fieldPrint, type BattleInit, type Snapshot, type UnitWire } from './codec';
 
 /** What a battle needs from the network; implemented by RoomSocket and by an in-memory pair in tests. */
 export interface Link { json(d: unknown): void; bin(b: Uint8Array): void; /** bytes still queued in the socket */ backlog(): number }
 export type Peer =
-  | BattleInit | { t: 'loaded' } | { t: 'sync' } | { t: 'ready' } | { t: 'order'; o: BattleOrder } | { t: 'possess'; unit: number | null } | { t: 'concede' } | { t: 'result'; result: BattleResult }
+  | BattleInit | { t: 'loaded' } | { t: 'sync' } | { t: 'ready' } | { t: 'order'; o: BattleOrder } | { t: 'possess'; unit: number | null } | { t: 'concede' }
   | { t: 'ping'; c: number; rtt: number } | { t: 'pong'; c: number };
 
 const SNAP_MS = 90, INPUT_MS = 66;
@@ -19,14 +19,14 @@ const now = () => performance.now();
 const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e5;
 
 /** Never trust the other browser: rebuilds an order from scratch or returns null. */
-export function cleanOrder(raw: unknown): BattleOrder | null {
+export function cleanOrder(raw: unknown, nUnits = 64, nWalls = 4096): BattleOrder | null {
   const o = raw as Record<string, unknown>; if (!o || typeof o !== 'object') return null;
-  const units = Array.isArray(o.units) && o.units.length <= 32 && o.units.every(u => Number.isInteger(u) && u >= 0 && u < 64) ? o.units as number[] : null, unit = Number.isInteger(o.unit) && (o.unit as number) >= 0 && (o.unit as number) < 64 ? o.unit as number : null;
+  const units = Array.isArray(o.units) && o.units.length <= 32 && o.units.every(u => Number.isInteger(u) && u >= 0 && u < nUnits) ? o.units as number[] : null, unit = Number.isInteger(o.unit) && (o.unit as number) >= 0 && (o.unit as number) < nUnits ? o.unit as number : null;
   const x = fin(o.x) ? clamp(o.x, -400, 400) : null, z = fin(o.z) ? clamp(o.z, -400, 400) : null, f = fin(o.facing) ? o.facing : undefined, w = fin(o.width) ? clamp(o.width, 1, 200) : undefined;
   switch (o.t) {
     case 'move': return units && x != null && z != null ? { t: 'move', units, x, z, ...(f != null ? { facing: f } : {}), ...(w != null ? { width: w } : {}), ...(typeof o.run === 'boolean' ? { run: o.run } : {}), ...(o.queue ? { queue: true } : {}) } : null;
-    case 'attack': return units && Number.isInteger(o.target) && (o.target as number) >= 0 && (o.target as number) < 64 ? { t: 'attack', units, target: o.target as number, ...(typeof o.run === 'boolean' ? { run: o.run } : {}) } : null;
-    case 'attackWall': return units && Number.isInteger(o.wall) && (o.wall as number) >= 0 && (o.wall as number) < 4096 ? { t: 'attackWall', units, wall: o.wall as number } : null;
+    case 'attack': return units && Number.isInteger(o.target) && (o.target as number) >= 0 && (o.target as number) < nUnits ? { t: 'attack', units, target: o.target as number, ...(typeof o.run === 'boolean' ? { run: o.run } : {}) } : null;
+    case 'attackWall': return units && Number.isInteger(o.wall) && (o.wall as number) >= 0 && (o.wall as number) < nWalls ? { t: 'attackWall', units, wall: o.wall as number } : null;
     case 'halt': case 'withdraw': return units ? { t: o.t, units } : null;
     case 'formation': return units && FORMATIONS.includes(o.formation as never) ? { t: 'formation', units, formation: o.formation as never } : null;
     case 'toggle': return units && ['running', 'fireAtWill', 'guard', 'skirmish'].includes(o.what as string) ? { t: 'toggle', units, what: o.what as never } : null;
@@ -51,10 +51,10 @@ const flip = (e: BattleEvent): BattleEvent => {
   return { ...e, text, tone: e.tone === 'good' ? 'bad' : 'good' };
 };
 
-export interface HostOpts { match: number; /** battle seconds per real second (tests only) */ timeScale?: number; deploySeconds?: number; ticker?: boolean; onEnd?: (r: BattleResult) => void }
+export interface HostOpts { match: string; /** battle seconds per real second (tests only) */ timeScale?: number; deploySeconds?: number; ticker?: boolean; onEnd?: (r: BattleResult) => void }
 /** Runs the real battle on the wall clock and broadcasts it. Hand this object to BattleView as the sim. */
 export class HostSession implements BattleSimApi {
-  private enc: SnapEncoder; private last = now(); private sent = 0; private local: BattleEvent[] = []; private net: BattleEvent[] = []; private needKey = true; private stopTicker: () => void; private ended = false; private hp: [number, number] = [0, 0]; private kills: [number, number] = [0, 0];
+  private enc: SnapEncoder; private last = now(); private sent = 0; private local: BattleEvent[] = []; private net: BattleEvent[] = []; private needKey = true; private stopTicker: () => void; private ended = false; private routed = new Set<number>(); private hp: [number, number] = [0, 0]; private kills: [number, number] = [0, 0];
   private born = now(); private deployFrom = 0; private frozenAt = 0; peerLoaded = false; ready: [boolean, boolean] = [false, false]; localSide = 0 as const; rtt = 0; bytesOut = 0; frames = 0;
   constructor(readonly inner: BattleSimApi, private link: Link, private o: HostOpts) {
     this.enc = new SnapEncoder(inner); link.json(describe(inner, o.match)); this.stopTicker = o.ticker === false ? () => {} : backgroundTicker(50, () => { if (now() - this.last > 110) this.pump(); });
@@ -85,22 +85,24 @@ export class HostSession implements BattleSimApi {
         const tagged = (e as { side?: 0 | 1 }).side, is = (s: 0 | 1) => tagged != null ? tagged === s : e.t === 'heroHit' ? hurt[s] : e.t === 'heroKill' ? scored[s] : this.hp[s] > 0 && !(H[s] && H[s]!.hp > 0);
         if (is(0)) this.local.push(e); if (is(1)) this.net.push(e); continue;
       }
+      if (e.t === 'rout' || e.t === 'shatter') this.routed.add(e.unit); else if (e.t === 'rally') this.routed.delete(e.unit);
       this.local.push(e); this.net.push(flip(e)); if (e.t === 'end') this.finish();
     }
     for (const s of [0, 1]) { this.hp[s] = H[s]?.hp ?? 0; this.kills[s] = H[s]?.kills ?? 0; }
   }
-  private finish() { if (this.ended) return; this.ended = true; const r = this.inner.result(); this.link.json({ t: 'result', result: r } satisfies Peer); queueMicrotask(() => { this.send(now()); this.o.onEnd?.(r); }); }
+  /** the last frame is a key frame, so the guest can judge the ending from complete state */
+  private finish() { if (this.ended) return; this.ended = true; const r = this.inner.result(); this.needKey = true; queueMicrotask(() => { this.send(now()); this.o.onEnd?.(r); }); }
   private send(t: number) {
     /* a slow uplink gets fewer, fresher frames instead of a growing queue */
     if (this.link.backlog() > 48e3 && !this.ended) return; this.sent = t;
-    const b = this.enc.encode({ stamp: t, ready: this.ready, deployLeft: Math.ceil(this.deployLeft), key: this.needKey }, this.net); this.needKey = false; this.net.length = 0; this.bytesOut += b.length; this.frames++; this.link.bin(b);
+    const b = this.enc.encode({ stamp: t, ready: this.ready, deployLeft: Math.ceil(this.deployLeft), key: this.needKey, ...(this.ended ? { generals: this.inner.result().sides.map(s => s.generalDead) as [boolean, boolean] } : {}) }, this.net); this.needKey = false; this.net.length = 0; this.bytesOut += b.length; this.frames++; this.link.bin(b);
   }
   onJson(d: Peer) {
     if (!d || typeof d !== 'object') return;
-    if (d.t === 'loaded') { this.peerLoaded = true; this.needKey = true; } else if (d.t === 'sync') { this.link.json(describe(this.inner, this.o.match)); this.needKey = true; if (this.ended) { this.link.json({ t: 'result', result: this.inner.result() } satisfies Peer); this.net.push({ t: 'end', winner: this.inner.result().winner }); } }
-    else if (d.t === 'ready') this.ready = [this.ready[0], true]; else if (d.t === 'order') { const o = cleanOrder(d.o); if (o) this.inner.order(o, 1); }
+    if (d.t === 'loaded') { this.peerLoaded = true; this.needKey = true; } else if (d.t === 'sync') { this.link.json(describe(this.inner, this.o.match)); this.needKey = true; if (this.ended) { /* somebody missed the ending: replay how it came about */ for (const unit of this.routed) this.net.push({ t: 'rout', unit }); this.net.push({ t: 'end', winner: this.inner.result().winner }); this.send(now()); } }
+    else if (d.t === 'ready') this.ready = [this.ready[0], true]; else if (d.t === 'order') { const o = cleanOrder(d.o, this.units.length, this.field.walls.length); if (o) this.inner.order(o, 1); }
     else if (d.t === 'possess') this.inner.possess(1, Number.isInteger(d.unit) && this.inner.units[d.unit!]?.side === 1 ? d.unit : null);
-    else if (d.t === 'concede') this.concede(1); else if (d.t === 'ping') { if (fin(d.rtt)) this.rtt = d.rtt; this.link.json({ t: 'pong', c: d.c } satisfies Peer); }
+    else if (d.t === 'concede') this.concede(1); else if (d.t === 'ping') { if (fin(d.rtt)) this.rtt = clamp(d.rtt, 0, 9999); if (Number.isFinite(d.c)) this.link.json({ t: 'pong', c: d.c } satisfies Peer); }
   }
   onBin(b: Uint8Array) { decodeInput(b, this.inner.inputs[1]); }
   begin() { this.ready = [true, this.ready[1]]; if (this.ready[1] && this.phase === 'deploy') this.inner.begin(); }
@@ -114,36 +116,51 @@ export class HostSession implements BattleSimApi {
 }
 const general = (units: BUnit[], side: 0 | 1) => (units.find(u => u.side === side && u.isGeneral && u.alive > 0) ?? units.find(u => u.side === side && u.alive > 0))?.index ?? -1;
 
-export interface RemoteOpts { side: 0 | 1 | null; /** host's name for the terrain check */ field: BattleField; onEnd?: (r: BattleResult) => void }
+export interface RemoteOpts { side: 0 | 1 | null; /** host's name for the terrain check */ field: BattleField; /** verdict: who won according to this browser's own frames; null = the ending does not add up */ onEnd?: (r: BattleResult, verdict: 0 | 1 | null) => void; /** first good frame is in */ onLive?: () => void }
 /** A battle happening in somebody else's browser. Same surface as BattleSim. */
 export class RemoteBattleSim implements BattleSimApi {
   field: BattleField; soldiers: Soldiers; units: BUnit[]; phase: BattleSimApi['phase'] = 'deploy'; time = 0; balance = .5; captureProgress = 0; timeLimit: number; localSide: 0 | 1 | null; ai: [boolean, boolean] = [false, false];
   heroes: [HeroState | null, HeroState | null] = [null, null]; inputs: [HeroInput, HeroInput] = [emptyInput(), emptyInput()]; ready: [boolean, boolean] = [false, false]; deployLeft = DEPLOY_SECONDS;
   rtt = 0; /** newest frame received, ms ago */ get silence() { return now() - this.heard; } bytesIn = 0; frames = 0; mismatch = false;
   private dec: SnapDecoder; private q: Snapshot[] = []; private a: Snapshot | null = null; private fresh = true; private off = Infinity; private jitter = 0; private delay = 120; private heard = now(); private events: BattleEvent[] = []; private last = now(); private asked = 0; private pinged = 0;
-  private latch = 0; private sentInput = 0; private wish: number | null = null; private wishAt = 0; private freed = -1e9; private pred: { s: number; x: number; z: number; roll: number; dx: number; dz: number } | null = null; private newest: Snapshot | null = null; private final: BattleResult | null = null; private forced: 0 | 1 | null = null; private over = false; private goal: UnitWire[] | null = null; private heroKills = 0;
+  private latch = 0; private sentInput = 0; private wish: number | null = null; private wishAt = 0; private freed = -1e9; private pred: { s: number; x: number; z: number; roll: number; dx: number; dz: number } | null = null; private newest: Snapshot | null = null; private conceded = false; private ruled: 0 | 1 | null | undefined = undefined; private generals: [boolean, boolean] | null = null; private out: boolean[]; private prevCapture = 0; private forced: 0 | 1 | null = null; private over = false; private goal: UnitWire[] | null = null; private heroKills = 0;
   constructor(readonly setup: BattleSetup, init: BattleInit, private link: Link, private o: RemoteOpts) {
     this.field = o.field; this.localSide = o.side; this.timeLimit = init.timeLimit; const n = init.n, f32 = () => new Float32Array(n);
     this.mismatch = init.walls !== this.field.walls.length || init.heights !== fieldPrint(this.field.heights);
     const S = this.soldiers = { n, x: f32(), y: f32(), z: f32(), rot: f32(), speed: f32(), anim: new Uint8Array(n), animT: f32(), hp: f32(), unit: new Uint16Array(n), seed: f32(), show: new Uint8Array(n) };
     this.units = init.units.map((u, index) => { const def = UNIT[u.def]; for (let i = u.first; i < u.first + u.count; i++) { S.unit[i] = index; S.hp[i] = def.hp; S.seed[i] = (Math.imul(i + 1, 2654435761) >>> 0) / 4294967296; S.animT[i] = S.seed[i] * 2; }
       return { index, uid: u.uid, side: u.side, def, first: u.first, count: u.count, alive: u.count, x: 0, z: 0, facing: u.side ? Math.PI : 0, width: u.width, formation: u.formation, morale: 100, fatigue: 0, ammo: def.ammo ?? 0, kills: 0, xp: u.xp, state: 'idle', running: false, fireAtWill: true, guard: false, skirmish: false, target: null, dest: null, isGeneral: u.isGeneral, possessed: false, abilities: u.abilities.map(id => ({ id, cd: 0, active: 0 })), effects: [] } satisfies BUnit; });
-    this.dec = new SnapDecoder(init);
+    this.dec = new SnapDecoder(init); this.out = this.units.map(() => false);
   }
   /* ── inbound ── */
   onBin(b: Uint8Array) {
     const t = now(); this.heard = t; this.bytesIn += b.length; this.frames++; const s = this.dec.decode(b); if (!s) { if (t - this.asked > 1000) { this.asked = t; this.link.json({ t: 'sync' } satisfies Peer); } return; }
     /* clock: smallest transit seen, leaking slowly so drift is followed; jitter widens the buffer */
     const lag = t - s.stamp; this.off = this.off === Infinity || lag < this.off ? lag : this.off + Math.min(.4, (lag - this.off) * .01); this.jitter += (Math.abs(lag - this.off) - this.jitter) * .08; const want = clamp(105 + this.jitter * 1.6, 115, 320); this.delay += (want - this.delay) * (want > this.delay ? .25 : .02);
-    this.newest = s; this.q.push(s); if (this.q.length > 28) this.take();
+    if (!this.newest) this.o.onLive?.(); this.judge(s); this.newest = s; this.q.push(s); if (this.q.length > 28) this.take();
   }
   onJson(d: Peer) {
     if (!d || typeof d !== 'object') return;
-    if (d.t === 'result' && d.result && Array.isArray(d.result.sides)) { this.final = { ...d.result, heroKills: this.heroKills }; } else if (d.t === 'pong' && fin(d.c) && this.localSide != null) { const r = now() - d.c; this.rtt = this.rtt ? this.rtt + (r - this.rtt) * .4 : r; }
+    if (d.t === 'pong' && fin(d.c) && this.localSide != null) { const r = now() - d.c; this.rtt = this.rtt ? this.rtt + (r - this.rtt) * .4 : r; }
   }
   /** the referee ended it: the other side is gone */
   forceEnd(winner: 0 | 1) { if (this.over) return; this.forced = winner; this.phase = 'over'; this.events.push({ t: 'end', winner }); this.end(); }
-  private end() { if (this.over) return; this.over = true; this.o.onEnd?.(this.result()); }
+  private end() { if (this.over) return; this.over = true; this.o.onEnd?.(this.result(), this.verdict); }
+  get verdict(): 0 | 1 | null { return this.conceded ? (this.localSide ? 0 : 1) : this.ruled ?? null; }
+  /**
+   * Keeps my own ledger of who is still fighting, from every frame as it arrives, and rules on the ending myself.
+   * The simulation marks all losers shattered in the final frame, so that frame's unit states prove nothing: only routs
+   * and deaths seen along the way, a town that was already falling, or the clock can hand the host a win.
+   */
+  private judge(s: Snapshot) {
+    if (this.ruled !== undefined) return; const over = PHASES[s.phase] === 'over', live = PHASES[s.phase] === 'fight';
+    s.units.forEach((u, i) => { if (!u.fresh) return; const st = STATES[u.state], gone = u.alive <= 0 || !!(u.bits & U_GONE); if (live) this.out[i] = gone || st === 'routing' || st === 'shattered' || st === 'dead'; else if (gone) this.out[i] = true; });
+    for (const e of s.events) if (e.t === 'rout' || e.t === 'shatter') this.out[e.unit] = true; else if (e.t === 'rally') this.out[e.unit] = false;
+    const end = s.events.find(e => e.t === 'end'); if (!end) { this.prevCapture = s.capture; return; }
+    const steady = [0, 1].map(k => this.units.some(u => u.side === k && !this.out[u.index])); this.generals = s.generals;
+    if (!over) this.ruled = null; /* the host says it lost: nobody lies in that direction */ else if (end.winner === 1) this.ruled = 1;
+    else if (steady[0] !== steady[1]) this.ruled = steady[0] ? 0 : 1; else if (this.field.capture && s.capture > .99 && this.prevCapture > .7) this.ruled = 0; else this.ruled = s.time >= this.timeLimit - 1 ? 1 : null;
+  }
 
   /* ── playback ── */
   private take() {
@@ -196,11 +213,12 @@ export class RemoteBattleSim implements BattleSimApi {
     this.link.json({ t: 'possess', unit } satisfies Peer); this.wish = unit; this.wishAt = now(); if (unit == null) this.freed = now(); else this.freed = -1e9; Object.assign(this.inputs[side], emptyInput()); this.latch = 0; this.pred = null; /* the host grants it; the view waits for the next frames */ this.heroes[side] = null; return true;
   }
   drain() { const e = this.events; this.events = []; return e; }
-  concede(side: 0 | 1) { if (side !== this.localSide) return; this.link.json({ t: 'concede' } satisfies Peer); this.forced ??= side ? 0 : 1; }
+  concede(side: 0 | 1) { if (side !== this.localSide) return; this.link.json({ t: 'concede' } satisfies Peer); this.conceded = true; this.forced ??= side ? 0 : 1; }
   emote(side: 0 | 1, text: string) { const u = general(this.units, side); if (u >= 0) this.events.push({ t: 'bark', unit: u, text }); }
+  /** built from my own frames, scaled back to full unit strength the way the simulation does it */
   result(): BattleResult {
-    if (this.final) return this.final; const side = (s: 0 | 1): SideResult => { const us = this.units.filter(u => u.side === s); return { units: us.map(u => ({ uid: u.uid, remaining: u.alive, kills: u.kills })), generalDead: us.some(u => u.isGeneral && u.alive <= 0), lost: us.reduce((n, u) => n + u.count - u.alive, 0), kills: us.reduce((n, u) => n + u.kills, 0) }; };
-    return { id: this.setup.id, winner: this.forced ?? (this.balance >= .5 ? 0 : 1), seconds: this.time, sides: [side(0), side(1)], heroKills: this.heroKills };
+    const side = (s: 0 | 1): SideResult => { const r: SideResult = { units: [], generalDead: this.generals?.[s] ?? this.units.some(u => u.side === s && u.isGeneral && u.alive <= 0), lost: 0, kills: 0 }; const mine = this.units.filter(u => u.side === s); this.setup.sides[s].units.forEach((inst, k) => { const u = mine[k], remaining = u.alive > 0 ? clamp(Math.round(u.alive / u.count * inst.count), 1, inst.count) : 0; r.units.push({ uid: inst.uid, remaining, kills: Math.round(u.kills * inst.count / u.count) }); r.lost += inst.count - remaining; }); return r; };
+    const sides: [SideResult, SideResult] = [side(0), side(1)]; sides[0].kills = sides[1].lost; sides[1].kills = sides[0].lost; return { id: this.setup.id, winner: this.forced ?? (this.balance >= .5 ? 0 : 1), seconds: Math.round(this.time), sides, heroKills: this.heroKills };
   }
   dispose() { this.q.length = 0; }
 }

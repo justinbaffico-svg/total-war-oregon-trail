@@ -1,9 +1,10 @@
-import type { BattleResult, BattleSetup, BattleSimApi, CampaignState, CmdResult, Command, GameApi, NewCampaignOpts, SimEvent, TitleApi } from './core/types';
+import type { BattleResult, BattleSetup, BattleSimApi, CampaignState, CmdResult, Command, FactionId, GameApi, NewCampaignOpts, SimEvent, TitleApi } from './core/types';
 import { Engine } from './core/engine';
 import { bus } from './core/bus';
-import { loadGeo, type Geo } from './core/geo';
+import { loadGeo, project, type Geo } from './core/geo';
 import { settings } from './core/settings';
 import { FACTION } from './data/factions';
+import { UNIT, UNITS } from './data/units';
 import { REGION } from './data/regions';
 import { createAudio } from './audio';
 import { createNet } from './net/client';
@@ -13,6 +14,7 @@ import { BattleSim } from './battle/sim';
 import { BattleView } from './battle/view';
 import { BattleHUD } from './ui/battle';
 import { CampaignHUD, showBattleOffer, showBattleResults, showCaptured, showDiploOffer, showFactionSelect, showGameOver, showLoading, showSettings, showTitle, toast } from './ui';
+import { confirmBox } from './ui/common';
 import { showEpitaph, showOutcome, showTrailEvent, playHunt } from './oregon/ui';
 import { dailyChallenge, scoreBattle, showCustomBattle, showLeaderboards, showOnlineMenu } from './online';
 
@@ -54,29 +56,41 @@ export class App {
   async start(sim: CampaignSim, fresh: boolean) {
     this.game?.destroy(); const ld = showLoading(this.ui); ld.set(.2, 'Raising the Rockies'); await nextFrame();
     try { this.game = new Campaign(this, sim); ld.set(.8, 'Putting out orange cones'); await nextFrame(); await this.game.open(fresh); } finally { ld.done(); }
+    void this.game?.resume();
   }
-  quitToTitle() { this.game?.save('auto'); this.game?.destroy(); this.game = null; this.title(); }
+  async quitToTitle() {
+    const g = this.game; if (g && g.worthSaving && !g.save('auto') && !(await confirmBox(this.ui, 'The save did not stick', 'This browser is out of storage or blocking it. Leave anyway and lose this campaign?', 'Leave anyway', this.audio))) return;
+    g?.destroy(); this.game = null; this.title();
+  }
+  /** used by dev/play.mjs */ debugNew(f: FactionId) { return CampaignSim.create(this.geo, { player: f, difficulty: 1, seed: 7, party: ['Dale', 'Brenda', 'Skeeter', 'Aunt Jo', 'Moonpie'] }); }
+  /** used by dev/looks.mjs */ debugBattle(a: FactionId, b: FactionId, ov: Partial<BattleSetup> = {}): BattleSetup {
+    const side = (f: FactionId, me: boolean) => ({ faction: f, name: FACTION[f].adjective + ' Host', general: null, mods: {}, morale: 80, isPlayer: me, units: [...FACTION[f].startArmy, ...UNITS.filter(u => u.faction === f && u.tier >= 2).map(u => u.id)].slice(0, 13).map((d, i) => ({ uid: f + i, def: d, count: UNIT[d].count, xp: 2 })) });
+    return { id: 'debug', seed: 11, sides: [side(a, true), side(b, false)], region: 'saltlake', at: { x: 0, z: 0 }, biome: 'plains', elevation: 900, month: 6, weather: 'clear', hour: 17, river: false, siege: null, playerSide: 0, difficulty: 1, ...ov };
+  }
+  debugPos(id: string) { const r = REGION[id]; return project(r.lat, r.lon); }
   private async daily() {
-    const day = new Date().toISOString().slice(0, 10), d = dailyChallenge(day), r = await this.battle(d.setup, { intro: `${d.title}. ${d.rules}` });
+    const day = new Date().toISOString().slice(0, 10), d = dailyChallenge(day), r = await this.battle(d.setup, { intro: `${d.title}. ${d.rules}`, scale: .75 /* same for everyone */ });
     if (r) { const score = scoreBattle(r, d.setup), res = await this.net.submit('daily', score, d.setup.sides[0].faction, r.winner === 0 ? `Won in ${Math.round(r.seconds)}s` : 'Died of dysentery', day); toast(res.ok ? `Daily score ${score.toLocaleString()}. You are #${res.rank ?? '?'} today.` : `Daily score ${score.toLocaleString()}. ${res.reason ?? 'Could not reach the leaderboard.'}`); await showLeaderboards(this.ui, this.net, this.audio, 'daily'); }
   }
-  private online(join?: string) { void this.leaveTitle(() => showOnlineMenu(this.ui, { engine: this.engine, audio: this.audio, net: this.net, join, runBattle: async (sim, setup, opts) => { this.inOnlineBattle = true; try { return await this.battle(setup, { sim, online: true, onView: opts?.onView }); } finally { this.inOnlineBattle = false; } } })); }
-  /** Runs a full battle scene. Resolves with the result (null = abandoned before it began). */
-  async battle(setup: BattleSetup, o: { sim?: BattleSimApi; online?: boolean; intro?: string; onView?: (v: BattleView) => void }): Promise<BattleResult | null> {
+  private online(join?: string) { void this.leaveTitle(() => showOnlineMenu(this.ui, { engine: this.engine, audio: this.audio, net: this.net, join, runBattle: async (sim, setup, opts) => { this.inOnlineBattle = true; try { return await this.battle(setup, { sim, online: true, onView: opts?.onView, voided: opts?.voided }); } finally { this.inOnlineBattle = false; } } })); }
+  /** Runs a full battle scene. Resolves with the result (null = it could not be staged). Always restores the previous screen. */
+  async battle(setup: BattleSetup, o: { sim?: BattleSimApi; online?: boolean; intro?: string; scale?: number; voided?: () => boolean; onView?: (v: BattleView) => void }): Promise<BattleResult | null> {
     const ld = showLoading(this.ui); ld.set(.15, 'Scouting the parking lot'); await nextFrame();
-    const back = this.engine.screen; this.engine.screen = null;
-    const sim = o.sim ?? new BattleSim(setup, { scale: settings.battleSize, localSide: setup.playerSide }); ld.set(.5, 'Handing out folding chairs'); await nextFrame();
-    const view = new BattleView(this.engine, sim); this.engine.set(view); o.onView?.(view); ld.set(.9, 'Stretching first'); await nextFrame(); await nextFrame();
-    this.audio.music(setup.siege ? 'siege' : 'battle', setup.sides[setup.playerSide ?? 0].faction);
-    const result = await new Promise<BattleResult>(res => {
-      let ended = false; const finish = (delay: number) => { if (ended) return; ended = true; setTimeout(() => res(sim.result()), delay); };
-      const hud = new BattleHUD(this.ui, sim, view, this.audio, { online: o.online, onQuit: () => { sim.concede(setup.playerSide ?? 0); finish(400); } });
-      view.onEvents(e => { hud.onEvents(e); if (e.some(x => x.t === 'end')) finish(5200); });
-      const upd = view.update.bind(view); view.update = (dt, t) => { upd(dt, t); hud.update(dt); }; ld.done(); if (o.intro) toast(o.intro);
-      const orig = res; res = r => { hud.destroy(); orig(r); };
-    });
-    this.audio.ambience('none'); this.audio.music(result.winner === setup.playerSide ? 'victory' : 'defeat');
-    await showBattleResults(this.ui, setup, result, this.audio); this.engine.set(null); this.engine.screen = back; back?.resize?.(innerWidth, innerHeight); return result;
+    const back = this.engine.screen; this.engine.screen = null; let hud: BattleHUD | null = null, view: BattleView | null = null;
+    try {
+      const sim = o.sim ?? new BattleSim(setup, { scale: o.scale ?? settings.battleSize, localSide: setup.playerSide }); ld.set(.5, 'Handing out folding chairs'); await nextFrame();
+      const v = view = new BattleView(this.engine, sim); o.onView?.(v); let finish!: (delay: number) => void;
+      const over = new Promise<BattleResult>(res => { let ended = false; finish = delay => { if (ended) return; ended = true; setTimeout(() => res(sim.result()), delay); }; });
+      const H = hud = new BattleHUD(this.ui, sim, v, this.audio, { online: o.online, onQuit: () => { sim.concede(setup.playerSide ?? 0); finish(400); } });
+      v.onEvents(e => { H.onEvents(e); if (e.some(x => x.t === 'end')) finish(5200); });
+      const upd = v.update.bind(v); v.update = (dt, t) => { upd(dt, t); H.update(dt); if (sim.phase === 'over') finish(5200); };
+      this.engine.set(v); ld.set(.9, 'Stretching first'); await nextFrame(); await nextFrame();
+      this.audio.music(setup.siege ? 'siege' : 'battle', setup.sides[setup.playerSide ?? 0].faction); ld.done(); if (o.intro) toast(o.intro);
+      const result = await over; H.destroy(); hud = null; if (o.voided?.()) return result;
+      this.audio.ambience('none'); this.audio.music(result.winner === setup.playerSide ? 'victory' : 'defeat');
+      await showBattleResults(this.ui, setup, result, this.audio); return result;
+    } catch (e) { console.error('battle failed', e); toast('The battle was rained out: ' + (e as Error).message, 'war'); if (o.online) throw e; return null; }
+    finally { ld.done(); hud?.destroy(); if (this.engine.screen === view) this.engine.set(null); else view?.dispose(); this.engine.screen = back; back?.resize?.(innerWidth, innerHeight); }
   }
   writeSave(slot: string, sim: CampaignSim) {
     const s = sim.state, label = `${FACTION[s.player].short}, turn ${s.turn}`, data = JSON.stringify({ label, at: Date.now(), json: sim.serialize() });
@@ -95,8 +109,10 @@ class Campaign implements GameApi {
   async open(fresh: boolean) {
     const s = this.sim.state, me = Object.values(s.armies).find(a => a.faction === s.player), cap = REGION[FACTION[s.player].capital];
     if (me) { this.view.focus(me.pos); this.view.select({ kind: 'army', id: me.id }); } else if (cap) this.view.select({ kind: 'region', id: cap.id });
-    this.hud.refresh(); if (fresh) this.save('auto'); await this.pendings();
+    this.hud.refresh(); if (fresh) this.save('auto');
   }
+  /** anything a save left unanswered; runs after the loading screen is gone */
+  async resume() { if (this.busy) return; this.busy = true; try { await this.pendings(); } finally { this.busy = false; } this.after(); }
   private async order(p: { x: number; z: number }) {
     const sel = this.view.selection; if (this.busy || !sel) return; const s = this.sim.state;
     if (sel.kind === 'army' && s.armies[sel.id]?.faction === s.player) { const r = await this.issue({ t: 'move', army: sel.id, to: p }); if (!r.ok) { this.audio.sfx('error'); toast(r.reason ?? 'They will not go there.'); } }
@@ -118,7 +134,7 @@ class Campaign implements GameApi {
       try {
         if (p.kind === 'battle') {
           this.view.focus(p.setup.at, 1); const c = await showBattleOffer(this.app.ui, p, this);
-          if (c === 'fight') { this.hud.setVisible(false); const res = await this.app.battle(p.setup, {}); this.hud.setVisible(true); this.mood(); r = res ? this.sim.issue({ t: 'battleResult', result: res }) : this.sim.issue({ t: 'resolveBattle', mode: 'auto' }); }
+          if (c === 'fight') { this.hud.setVisible(false); let res: BattleResult | null = null; try { res = await this.app.battle(p.setup, {}); } finally { this.hud.setVisible(true); } this.mood(); r = res ? this.sim.issue({ t: 'battleResult', result: res }) : this.sim.issue({ t: 'resolveBattle', mode: 'auto' }); }
           else { r = this.sim.issue({ t: 'resolveBattle', mode: c === 'auto' ? 'auto' : 'retreat' }); }
         } else if (p.kind === 'event') {
           this.audio.music('trail'); const c = await showTrailEvent(this.app.ui, p.event, this.sim.state, this.audio); r = this.sim.issue({ t: 'choose', index: c.index, score: c.score }); if (r.text) await showOutcome(this.app.ui, r.text, this.audio); this.mood();
@@ -131,25 +147,26 @@ class Campaign implements GameApi {
     }
     await this.checkOver();
   }
-  private over = false;
+  private over = false; private warned = false;
   private async checkOver() {
-    const s: CampaignState = this.sim.state; if (s.victory === 'none' || this.over || this.dead) return; this.over = true;
+    const s: CampaignState = this.sim.state; if (s.victory === 'none' || this.over || this.dead || s.flags.playOn) return; this.over = true;
     const regions = Object.values(s.regions).filter(r => r.owner === s.player).length, alive = s.party.filter(p => p.alive).length;
     const score = Math.max(0, Math.round((s.victory === 'defeat' ? 0 : 10000 + Math.max(0, 120 - s.turn) * 120) * (1 + s.difficulty * .35) + regions * 150 + alive * 500 + (s.stats.battlesWon ?? 0) * 60));
     this.audio.music(s.victory === 'defeat' ? 'defeat' : 'victory'); void this.net.submit('campaign', score, s.player, `${s.victory === 'defeat' ? 'Died' : s.victory === 'trail' ? 'Reached the end of the trail' : 'Conquered the West'} on turn ${s.turn}`);
-    const c = await showGameOver(this.app.ui, s, score, this); if (c === 'quit') this.quitToTitle();
+    const c = await showGameOver(this.app.ui, s, score, this); if (c === 'quit' || s.victory === 'defeat') return void this.quitToTitle(); s.flags.playOn = 1; this.mood();
   }
+  /** a finished campaign never overwrites the last playable autosave */ get worthSaving() { return this.sim.state.victory === 'none' || !!this.sim.state.flags.playOn; }
   async endTurn() {
     if (this.busy) return; this.busy = true; this.audio.sfx('turn');
     try { let guard = 0; do { const ev = this.sim.advance(); await this.show(ev, settings.fastAI); await this.pendings(); } while (!this.dead && this.sim.state.current !== this.sim.state.player && this.sim.state.victory !== 'defeat' && guard++ < 200); }
     catch (e) { console.error(e); toast('The turn hit a pothole: ' + (e as Error).message, 'war'); }
     finally { this.busy = false; }
-    if (this.dead) return; this.mood(); this.save('auto'); this.after();
+    if (this.dead) return; this.mood(); if (this.worthSaving && !this.save('auto') && !this.warned) { this.warned = true; toast('Autosave failed. This browser is out of storage or blocking it.', 'war'); } this.after();
   }
   save(slot: string) { return this.app.writeSave(slot, this.sim); }
   saves() { return this.app.saves(); }
   async load(slot: string) { const raw = localStorage.getItem(SAVE + slot); if (!raw) return; await this.app.start(CampaignSim.load(this.app.geo, JSON.parse(raw).json), false); }
-  quitToTitle() { this.app.quitToTitle(); }
+  quitToTitle() { void this.app.quitToTitle(); }
   openLeaderboards() { void showLeaderboards(this.app.ui, this.net, this.audio); }
   destroy() { this.dead = true; this.offs.forEach(f => f()); this.hud.destroy(); this.app.engine.set(null); }
 }

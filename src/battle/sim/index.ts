@@ -568,11 +568,12 @@ export class BattleSim implements BattleSimApi {
   }
 
   /* ───────────── hero ───────────── */
+  /** officers remember how hurt and tired they were when you left */ private heroMemo = new Map<number, { hp: number; st: number; t: number }>();
   possess(side: 0 | 1, unit: number | null): boolean {
-    const cur = this.heroes[side], S = this.soldiers; if (cur) { const u = this.units[cur.unit]; if (unit === cur.unit) return true; u.possessed = false; if (S.hp[cur.soldier] > 0) { S.hp[cur.soldier] = Math.max(this.maxHp(cur.soldier) * .3, Math.min(this.maxHp(cur.soldier), cur.hp / cur.hpMax * this.maxHp(cur.soldier))); this.tgt[cur.soldier] = -1; this.ey[cur.soldier] = Math.max(0, S.y[cur.soldier] - this.field.heightAt(S.x[cur.soldier], S.z[cur.soldier])); } this.heroes[side] = null; this.hrt[side] = null; if (u.steady) this.halt(u); }
+    const cur = this.heroes[side], S = this.soldiers; if (cur) { const u = this.units[cur.unit]; if (unit === cur.unit) return true; u.possessed = false; if (S.hp[cur.soldier] > 0) { this.heroMemo.set(cur.soldier, { hp: cur.hp / cur.hpMax, st: cur.stamina, t: this.time }); S.hp[cur.soldier] = Math.max(this.maxHp(cur.soldier) * .05, Math.min(this.maxHp(cur.soldier), cur.hp / cur.hpMax * this.maxHp(cur.soldier))); this.tgt[cur.soldier] = -1; this.ey[cur.soldier] = Math.max(0, S.y[cur.soldier] - this.field.heightAt(S.x[cur.soldier], S.z[cur.soldier])); } this.heroes[side] = null; this.hrt[side] = null; if (u.steady) this.halt(u); }
     if (unit === null) return true; const u = this.units[unit]; if (!u || u.side !== side || !u.steady || this.phase === 'over' || u.engine) return false;
     let i = u.officer; if (S.hp[i] <= 0 || this.lost[i]) { i = -1; for (let k = u.first; k < u.first + u.count; k++) if (S.hp[k] > 0 && !this.lost[k]) { i = k; break; } if (i < 0) return false; u.officer = i; }
-    const hpMax = Math.round(u.hpMax * (u.large ? 1.8 : u.cav ? 5 : 6) * (this.boss[i] ? 1.25 : 1)); this.heroes[side] = { soldier: i, unit, hp: hpMax, hpMax, stamina: 100, combo: 0, kills: 0, specialCd: u.abilities[0]?.cd ?? 0 }; this.hrt[side] = { act: 'none', t: 0, hit: false, combo: 0, comboT: 0, dx: 0, dz: 0, shootCd: 0, pAtk: false, pHeavy: false, pDodge: false, pSpecial: false, queued: false, hurtT: 9, followT: 0 };
+    const hpMax = Math.round(u.hpMax * (u.large ? 1.8 : u.cav ? 5 : 6) * (this.boss[i] ? 1.25 : 1)); const memo = this.heroMemo.get(i), rest = memo ? this.time - memo.t : 0, frac = memo ? Math.min(1, memo.hp + rest * .01) : Math.max(.6, S.hp[i] / this.maxHp(i)); this.heroes[side] = { soldier: i, unit, hp: Math.max(1, Math.round(hpMax * frac)), hpMax, stamina: memo ? Math.min(100, memo.st + rest * 10) : 100, combo: 0, kills: 0, specialCd: u.abilities[0]?.cd ?? 0 }; this.hrt[side] = { act: 'none', t: 0, hit: false, combo: 0, comboT: 0, dx: 0, dz: 0, shootCd: 0, pAtk: false, pHeavy: false, pDodge: false, pSpecial: false, queued: false, hurtT: 9, followT: 0 };
     u.possessed = true; u.queue.length = 0; u.dest = null; u.target = null; this.leavePost(u); this.setMask(u); this.down[i] = 0; this.tgt[i] = -1; const I = this.inputs[side]; Object.assign(I, newInput()); I.yaw = S.rot[i]; return true;
   }
   private heroStep(side: 0 | 1) {
@@ -629,9 +630,11 @@ export class BattleSim implements BattleSimApi {
   }
   private finish(w: 0 | 1, text: string) {
     if (this.phase === 'over') return; this.phase = 'over'; this.winner = w; this.balance = w === 0 ? Math.max(.5, this.balance) : Math.min(.5, this.balance); this.emit({ t: 'announce', text, tone: this.localSide === null ? 'info' : w === this.localSide ? 'good' : 'bad' }); let best: Unit | null = null; for (const u of this.units) { if (u.side !== w && !u.gone && u.alive > 0) { u.state = 'shattered'; u.mask = GROUND | BUILDING; u.post = -1; } if (u.side === w && u.steady && (!best || u.kills > best.kills)) best = u; if (u.side === w) { u.ord = Ord.None; u.dest = null; u.target = null; } }
-    if (best) this.bark(best, this.rng.pick(FACTION[best.def.faction].lines.victory), true); this.emit({ t: 'end', winner: w });
+    if (best) this.bark(best, this.rng.pick(FACTION[best.def.faction].lines.victory), true); this.emit({ t: 'end', winner: w }); this.sealed = this.result();
   }
+  /** the score is frozen at the winning tick, whatever happens on the field afterwards */ private sealed: BattleResult | null = null;
   result(): BattleResult {
+    if (this.sealed) return this.sealed;
     const w = this.winner ?? (this.balance >= .5 ? 0 : 1); let mvp: Unit | null = null; const sides = [0, 1].map(s => { const r: SideResult = { units: [], generalDead: this.generalDead[s as 0 | 1], lost: 0, kills: 0 }; const mine = this.units.filter(u => u.side === s); for (const inst of this.setup.sides[s].units) { const u = mine.find(q => q.uid === inst.uid); if (!u) { r.units.push({ uid: inst.uid, remaining: inst.count, kills: 0 }); continue; } const remaining = u.alive > 0 ? clamp(Math.round(u.alive / u.count * inst.count), 1, inst.count) : 0, kills = Math.round(u.kills * u.campaignCount / u.count); r.units.push({ uid: inst.uid, remaining, kills }); r.lost += inst.count - remaining; if (s === w && (!mvp || u.kills * u.def.count ** -.2 > mvp.kills * mvp.def.count ** -.2)) mvp = u; } return r; }) as [SideResult, SideResult];
     sides[0].kills = sides[1].lost; sides[1].kills = sides[0].lost; return { id: this.setup.id, winner: w, seconds: Math.round(this.time), sides, heroKills: this.heroKills, mvp: (mvp as Unit | null)?.uid };
   }

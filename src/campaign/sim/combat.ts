@@ -95,6 +95,7 @@ export function applyBattle(S: Core, setup: BattleSetup, res: BattleResult) {
   if (win === 0 && region && town && att) for (const u of town.garrison.splice(0)) void u; // the garrison goes home and pretends it was never in the garrison
   for (const a of losers) { if (!a) continue; a.morale = Math.max(5, a.morale - 22); if (a === att && a.inside && a.units.length) { a.mp = 0; continue; } const start = setup.sides[win ? 0 : 1].units.length, frac = S.power(a.units) / Math.max(1, S.power(setup.sides[win ? 0 : 1].units)); if (!a.units.length || (frac < .12 && a.units.length <= Math.max(1, start / 3))) { wipe(S, a); continue; } const from = victor?.pos ?? setup.at; retreat(S, a, a === att && region ? S.rpos(region) : from); if (!a.inside && !S.nearestOwn(a.pos, a.faction, undefined, true) && a.faction !== 'wild' && !a.horde && S.rng.chance(.5)) wipe(S, a); }
   if (victor && st.armies[victor.id]) { victor.morale = Math.min(100, victor.morale + (underdog ? 14 : 8)); if (!victor.units.length) wipe(S, victor); else if (victor === att) { att.mp = Math.min(att.mp, att.mpMax * .25); if (!region && x.def && !st.armies[x.def]) att.pos = { ...att.pos }; } }
+  for (const a of win === 0 ? [att] : defs) if (a && st.armies[a.id] && !a.units.length) wipe(S, a);
   if (win === 1 && att && st.armies[att.id]) att.sieging = null;
   if (win === 0 && region && att && st.armies[att.id]) capture(S, region, att); else if (win === 0 && region && town) { town.garrison.push(S.unit(S.militiaType(town.owner), .4, 0, 'm')); }
   factionCheck(S);

@@ -1,0 +1,19 @@
+/** Shots of the non-battle screens on a served build. node dev/screens.mjs <url> [mobile] */
+import { chromium } from 'playwright'; import { mkdirSync } from 'node:fs'; mkdirSync('.shots/screens', { recursive: true });
+const url = process.argv[2], mob = process.argv[3] === 'mobile', pre = mob ? 'm' : 'd';
+const b = await chromium.launch({ channel: 'chromium', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const p = await b.newPage(mob ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: 1600, height: 900 } }); const errs = new Set(); p.on('console', m => m.type() === 'error' && errs.add(m.text().slice(0, 400))); p.on('pageerror', e => errs.add(e.message + e.stack?.slice(0, 300)));
+let n = 0; const shot = s => p.screenshot({ path: `.shots/screens/${pre}${String(n++).padStart(2, '0')}-${s}.png` }), wait = ms => p.waitForTimeout(ms), click = async re => { const x = p.getByRole('button', { name: re }).first(); if (await x.count()) { await x.click({ timeout: 4000 }).catch(e => console.log('click fail', String(re))); return true; } console.log('no button', String(re)); return false; };
+await p.goto(url); await wait(4500); await shot('title');
+await click(/play online/i); await wait(2500); await shot('online'); await p.reload(); await wait(3500);
+await click(/leaderboards/i); await wait(2000); await shot('boards'); await p.reload(); await wait(3500);
+await click(/custom battle/i); await wait(3000); await shot('custom'); await p.reload(); await wait(3500);
+await click(/hunting/i); await wait(2500); await shot('hunt0'); await p.keyboard.press('Enter'); if (mob) await p.mouse.click(195, 420); await wait(700); await click(/to start/i); await wait(1500); for (let i = 0; i < 10; i++) { await p.mouse.click((mob ? 100 : 400) + i * (mob ? 20 : 80), 400); await wait(400); } await shot('hunt1'); await p.reload(); await wait(3500);
+await click(/new campaign/i); await wait(4000); await shot('select'); await click(/permit/i); await wait(1500); await shot('permit'); await p.keyboard.press('Enter'); await wait(400); await click(/hit the trail/i); await wait(8000); await shot('camp'); await click(/skip tips/i); await wait(600);
+const has = await p.evaluate(() => !!app.game); console.log('campaign', has); if (!has) { await p.evaluate(() => { app.leaveTitle(async () => app.start(app.debugNew('chaz'), true)); }); await wait(7000); await click(/skip tips/i); }
+await p.evaluate(() => app.game.view.select({ kind: 'region', id: app.game.sim.state.regions ? Object.values(app.game.sim.state.regions).find(r => r.owner === app.game.sim.state.player).id : '' })); await wait(1200); await shot('region');
+for (const t of [/^build/i, /^recruit/i]) { const x = p.getByRole('tab', { name: t }).first(); if (await x.count()) await x.click(); else await click(t); await wait(900); await shot('tab'); } await p.keyboard.press('Escape');
+for (const k of ['1', '2', '3', '4', '5']) { await p.keyboard.press(k); await wait(1100); await shot('panel' + k); await p.keyboard.press('Escape'); await wait(400); }
+await p.evaluate(() => { app.game.view.select(null); app.game.view.focus({ x: 120, z: 96 }, 0); }); await wait(3500); await shot('west');
+await p.evaluate(() => { const s = app.game.sim.state, a = Object.values(s.armies).find(a => a.hasParty); s.pending.push({ kind: 'event', event: { def: 'river_ford', army: a?.id, title: 'The Snake River', text: 'You have reached the Snake River. It is 4 feet deep and somebody has already lost a kayak, a cooler, and most of a cousin.', art: 'river', choices: [{ label: 'Ford the river', hint: 'Bold.' }, { label: 'Caulk the minivan and float it', minigame: 'river' }, { label: 'Pay the ferry', hint: '-120 scrip' }] } }); void app.game.pendings(); }); await wait(6000); await shot('event');
+console.log([...errs].join('\n') || 'clean'); await b.close();

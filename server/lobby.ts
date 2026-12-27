@@ -1,13 +1,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import { matchWindow, makeCode, type OpenRoom, type ToLobby } from '../src/net/shared';
-import { Bucket, board, rnd, room, send, shut, type Env } from './env';
+import { Bucket, IP_KEY, denied, identify, rnd, room, send, shut, type Env } from './env';
 
-interface Att { id?: string; name?: string; elo?: number; /** queued since */ q?: number; at: number }
-const ROOM_TTL = 6 * 60e3, HELLO_MS = 10e3;
+interface Att { id?: string; name?: string; elo?: number; /** queued since */ q?: number; at: number; /** hashed address */ ip?: string; /** identity claimed by the first hello; a socket never changes hands */ claim?: string }
+const ROOM_TTL = 6 * 60e3, HELLO_MS = 10e3, PUSH_MS = 2000, PER_IP = 24;
 
 /** Quick-match queue, public room list and the online count. One global instance named "main". */
 export class Lobby extends DurableObject<Env> {
-  private sql: SqlStorage; private buckets = new WeakMap<WebSocket, Bucket>(); private lastPush = 0; private pairing = false;
+  private sql: SqlStorage; private buckets = new WeakMap<WebSocket, Bucket>(); private lastPush = 0; /** true after a restart, because nobody remembers whether news was pending */ private dirty = true; private sent = ''; private pairing = false;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env); this.sql = ctx.storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS rooms(code TEXT PRIMARY KEY, public INTEGER NOT NULL, players INTEGER NOT NULL, info TEXT NOT NULL, at INTEGER NOT NULL)');
@@ -30,15 +30,16 @@ export class Lobby extends DurableObject<Env> {
     else this.sql.exec('INSERT OR REPLACE INTO rooms(code, public, players, info, at) VALUES(?, ?, ?, ?, ?)', code, isPublic ? 1 : 0, players, JSON.stringify(info), Date.now());
     this.push();
   }
-  private push(force = false) {
-    const now = Date.now(); if (!force && now - this.lastPush < 700) { void this.arm(800); return; } this.lastPush = now;
-    const m = JSON.stringify({ t: 'stats', ...this.stats() }); for (const w of this.socks()) if (this.att(w).id) send(w, m);
+  /** at most one broadcast every two seconds, and none when nothing changed */
+  private push() {
+    const wait = this.lastPush + PUSH_MS - Date.now(); if (wait > 0) { this.dirty = true; void this.arm(wait); return; } this.dirty = false; this.lastPush = Date.now();
+    const m = JSON.stringify({ t: 'stats', ...this.stats() }); if (m === this.sent) return; this.sent = m; for (const w of this.socks()) if (this.att(w).id) send(w, m);
   }
   private async arm(ms: number) { const at = Date.now() + ms, cur = await this.ctx.storage.getAlarm(); if (cur == null || cur > at) await this.ctx.storage.setAlarm(at); }
 
-  async fetch(): Promise<Response> {
-    if (this.ctx.getWebSockets().length > 2000) return new Response('The lobby is full.', { status: 503 });
-    const { 0: client, 1: server } = new WebSocketPair(); this.ctx.acceptWebSocket(server); server.serializeAttachment({ at: Date.now() } satisfies Att); await this.arm(HELLO_MS + 500);
+  async fetch(req: Request): Promise<Response> {
+    const ip = req.headers.get(IP_KEY) || 'none'; if (this.ctx.getWebSockets().length > 2000 || ip !== 'local' && this.ctx.getWebSockets('ip:' + ip).length >= PER_IP) return new Response('The lobby is full.', { status: 503 });
+    const { 0: client, 1: server } = new WebSocketPair(); this.ctx.acceptWebSocket(server, ['ip:' + ip]); server.serializeAttachment({ at: Date.now(), ip } satisfies Att); await this.arm(HELLO_MS + 500);
     return new Response(null, { status: 101, webSocket: client });
   }
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
@@ -47,8 +48,9 @@ export class Lobby extends DurableObject<Env> {
     let m: ToLobby; try { m = JSON.parse(data); } catch { return; } if (!m || typeof m !== 'object') return;
     const a = this.att(ws);
     if (m.t === 'hello') {
-      const p = await board(this.env).auth(m.id, m.token, m.name); if (!p) { send(ws, { t: 'error', reason: 'Your papers are not in order.', fatal: true }); return shut(ws, 4401, 'Auth'); }
-      /* re-read: a queue request may have arrived while the board was checking papers */ const q = this.att(ws).q; ws.serializeAttachment({ id: p.id, name: p.name, elo: p.elo, at: a.at, q } satisfies Att); if (q) { send(ws, { t: 'queued', elo: p.elo }); await this.pair(); } this.push(true); return;
+      if (typeof m.id !== 'string' || a.claim && a.claim !== m.id) return shut(ws, 4400, 'One player per line'); if (!a.claim) ws.serializeAttachment({ ...a, claim: m.id } satisfies Att);
+      const p = await identify(this.env, m.id, m.token, m.name, a.ip ?? null); if (denied(p)) { send(ws, { t: 'error', reason: p.deny, fatal: true }); return shut(ws, 4401, 'Auth'); }
+      /* re-read: a queue request may have arrived while the board was checking papers */ const cur = this.att(ws), known = !!cur.id; ws.serializeAttachment({ ...cur, id: p.id, name: p.name, elo: p.elo } satisfies Att); if (!known) send(ws, { t: 'stats', ...this.stats() }); if (cur.q) { send(ws, { t: 'queued', elo: p.elo }); await this.pair(); } this.push(); return;
     }
     if (!a.id) { if (m.t === 'queue') ws.serializeAttachment({ ...a, q: Date.now() } satisfies Att); return; }
     if (m.t === 'queue') {
@@ -82,6 +84,6 @@ export class Lobby extends DurableObject<Env> {
   }
   async alarm() {
     const now = Date.now(); let waiting = false; for (const w of this.socks()) { const a = this.att(w); if (!a.id) { if (now - a.at > HELLO_MS) shut(w, 4408, 'No hello'); else waiting = true; } }
-    await this.pair(); this.push(true); if (waiting) await this.arm(HELLO_MS);
+    await this.pair(); if (this.dirty) this.push(); if (waiting) await this.arm(HELLO_MS);
   }
 }

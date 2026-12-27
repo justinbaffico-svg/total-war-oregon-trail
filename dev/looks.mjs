@@ -1,0 +1,14 @@
+/** Visual checks against a served build: battles by matchup. node dev/looks.mjs <url> <name> <a> <b> <json setup overrides> [mobile] */
+import { chromium } from 'playwright'; import { mkdirSync } from 'node:fs'; mkdirSync('.shots/looks', { recursive: true });
+const [, , url, name, a, bf, ov = '{}', mob] = process.argv;
+const b = await chromium.launch({ channel: 'chromium', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const p = await b.newPage(mob ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : { viewport: { width: 1600, height: 900 } }); const errs = new Set(); p.on('console', m => m.type() === 'error' && errs.add(m.text().slice(0, 400))); p.on('pageerror', e => errs.add(e.message + e.stack?.slice(0, 300)));
+let n = 0; const shot = s => p.screenshot({ path: `.shots/looks/${name}-${n++}-${s}.png` }), wait = ms => p.waitForTimeout(ms);
+await p.goto(url); await wait(3500);
+await p.evaluate(([a, b, ov]) => { try { localStorage.setItem('twot.battleTips', '1'); } catch {} window.__go = app.leaveTitle(async () => app.battle(app.debugBattle(a, b, ov), {})); }, [a, bf, JSON.parse(ov)]); await wait(9000);
+await p.evaluate(() => { document.querySelectorAll('button').forEach(x => /^skip$/i.test(x.textContent.trim()) && x.click()); window.__v = app.engine.screen; window.__s = __v.sim; __s.begin(); __s.ai = [true, true]; }); await wait(800);
+await p.evaluate(() => { for (let k = 0; k < 6000 && !(__s.units.filter(u => u.state === 'fighting').length >= 6); k++) __s.step(.05); __s.drain(); const f = __s.units.filter(u => u.state === 'fighting'); const u = f.find(u => u.side === __s.localSide) ?? f[0]; if (u) __v.panTo(u.x, u.z); }); await wait(3500); await shot('melee');
+await p.evaluate(() => { const f = __s.units.find(u => u.state === 'fighting' && u.side === __s.localSide && u.def.cat !== 'siege'); if (f) __v.focusUnit(f.index); }); for (let i = 0; i < 14; i++) { await p.mouse.move(800, 420); await p.mouse.wheel(0, -240); await wait(60); } await wait(2500); await shot('close');
+await p.evaluate(() => { const f = __s.units.find(u => u.state === 'fighting' && u.side === __s.localSide && ['infantry', 'spear', 'cavalry'].includes(u.def.cat) && u.alive > 8) ?? __s.units.find(u => u.side === __s.localSide && u.alive > 8); __v.enterHero(f.index); }); await wait(2600);
+for (let i = 0; i < 5; i++) { await p.keyboard.down('w'); await p.mouse.down(); await wait(140); await p.mouse.up(); await wait(330); } await shot('hero'); await p.keyboard.up('w'); await wait(500); await shot('hero2'); console.log(await p.evaluate(() => JSON.stringify([__s.heroes, app.engine.fps, app.engine.renderer.info.render.calls])));
+await p.evaluate(() => __v.exitHero()); await wait(2500); await shot('wide'); console.log([...errs].join('\n') || 'clean'); await b.close();

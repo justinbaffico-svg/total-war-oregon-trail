@@ -16,7 +16,7 @@ export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
   const tilt = o.tiltShift && q !== 'low' ? new TiltShiftEffect({ focusArea: .55, feather: .35, kernelSize: KernelSize.SMALL }) : null;
   if (tilt) composer.addPass(new EffectPass(camera, tilt));
   const fx: Effect[] = [...(q === 'low' ? [] : [bloom]), ...(o.extra ?? []), tm, hue, bc, vignette];
-  if (q !== 'low') { const n = new NoiseEffect({ blendFunction: BlendFunction.SOFT_LIGHT, premultiply: false }); n.blendMode.opacity.value = .12; fx.push(n); }
+  if (q !== 'low') { const n = new NoiseEffect({ blendFunction: BlendFunction.SOFT_LIGHT, premultiply: false }); n.blendMode.opacity.value = .045; fx.push(n); }
   composer.addPass(new EffectPass(camera, ...fx)); composer.addPass(new EffectPass(camera, new SMAAEffect()));
   return { composer, tilt, bloom, vignette, hue, bc, render: dt => composer.render(dt), resize: (w, h) => composer.setSize(w, h), dispose: () => composer.dispose(), setCamera: c => composer.setMainCamera(c) };
 }

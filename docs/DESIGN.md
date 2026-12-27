@@ -42,7 +42,7 @@ Deadpan, affectionate, equal-opportunity. Every faction is mocked for culture an
 | L | lead | `src/main.ts`, `src/game.ts`, `src/core/**`, `src/data/**`, `index.html` | integration |
 
 ## Campaign design
-- 1 turn = 1 month, starting April 2031. 51 regions with real coordinates (`src/data/regions.ts`), 8 playable majors, 4 minors, and The Unincorporated (raccoons, geese, managers).
+- 1 turn = 1 month, starting April 2031. 52 regions with real coordinates (`src/data/regions.ts`), 8 playable majors, 4 minors, and The Unincorporated (raccoons, geese, managers).
 - Resources: **scrip** (money), **food** (stockpile; armies draw on it, deficits hurt), **clout** (diplomacy, powers, agents). Each major has a unique 0–100 meter with low/high effects (`mechanic` in data).
 - Armies move freely over real terrain (roads fast, mountains slow, peaks/ocean impassable, winter punishes high ground). Armies carry supplies; away from friendly land they drain → attrition ("dysentery"). Crossing a major river off-road triggers a river event for the player.
 - The player names a **Wagon Party** of five (Driver, Mechanic, Cook, Medic, DJ) who ride with the faction leader's army. They get ailments, die, get epitaphs and tombstones that stay on the map.

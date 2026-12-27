@@ -8,7 +8,7 @@ const F: FactionDef[] = [
     history: 'When the servers died, most of America discovered it owned one onion and a scented candle. Utah discovered it owned nine million tons of wheat. The Beehive has order, spreadsheets, sixteen-seat vehicles and a deeply unsettling level of cheer. They will bring you dinner. Then they will bring you into the Republic.',
     difficulty: 'Easy',
     pros: ['Enormous food reserves: armies barely starve', 'Fastest population growth in the West', 'Funeral Potato Guard hold a line forever'],
-    cons: ['No coffee: slow, sleepy research', 'Shuts down for one day of battle bonuses every so often', 'Too polite for proper cavalry'],
+    cons: ['No coffee: slow, sleepy research', 'The whole nation is in bed by nine', 'Too polite for proper cavalry'],
     leader: { name: 'President Brigham "Skip" Christensen', title: 'Regional Coordinator of Everything', quirk: 'Has eleven children and has assigned each of them a province.' },
     capital: 'saltlake', startRegions: ['saltlake', 'provo'], startArmy: ['bicycle_elders', 'ward_militia', 'ward_militia', 'handcart_company', 'handcart_company', 'food_storage_slingers', 'food_storage_slingers'],
     mods: { foodPct: .25, growthPct: .25, attritionPct: -.25, researchPct: -.1, orderFlat: 4 },

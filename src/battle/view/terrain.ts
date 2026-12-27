@@ -112,11 +112,11 @@ export class Terrain {
         vec4 n4=nz(r2(.4)*P*1.31); fine=mix(fine,n4.r*.6+n3.r*.4,nearK*.85);
         #endif
         float slope=1.-Ng.y; float macro=n0.r*.55+n1.r*.45;
-        vec3 g=mix(cA,cB,smoothstep(.34,.66,macro)); g=mix(g,cDry,smoothstep(.56,.8,n1.g*.5+n0.g*.35+n2.r*.25)*.75);
+        vec3 g=mix(cA,cB,smoothstep(.2,.82,macro)); g=mix(g,cDry,smoothstep(.5,1.,n1.g*.42+n0.g*.5+n2.r*.18)*.7);
         g*=.8+.4*n2.r; g*=.93+.14*fine;
         // plowed strips
         if(uK.z>0.){ vec2 q=r2(.35)*P; vec2 c=floor(q/vec2(86.,120.)); float hh=fract(sin(dot(c,vec2(12.9,78.2)))*43758.5); float on=step(.42,hh)*(1.-smoothstep(.02,.08,slope)); float a=hh>.7?q.x:q.y; float row=.5+.5*sin(a*3.6); float bd=min(min(fract(q.x/86.),1.-fract(q.x/86.))*86.,min(fract(q.y/120.),1.-fract(q.y/120.))*120.); on*=smoothstep(1.5,3.,bd); vec3 crop=hh>.82?mix(cDirt*1.1,cDry*1.15,row):hh>.6?mix(cDirt*.8,cA*1.25,row):mix(cDry*.8,vec3(.62,.45,.13),row); g=mix(g,crop*(.8+.4*n2.r),on*.8*mix(1.,.55,smoothstep(80.,400.,dist))); }
-        float dirtK=smoothstep(.6,.86,n1.b*.32+n2.g*.4+n0.r*.38)*.7; dirtK=max(dirtK,smoothstep(.05,.17,slope+n2.r*.05)*.6);
+        float dirtK=smoothstep(.62,1.,n1.b*.3+n2.g*.32+n0.r*.48)*.6; dirtK=max(dirtK,smoothstep(.05,.17,slope+n2.r*.05)*.6);
         vec3 dirt=cDirt*(.68+.6*n2.r)*(.86+.28*fine);
         // sand ripples and dry-lake cracks
         if(uK.y>0.){ float rp=sin((P.y+n1.r*26.+n2.r*5.)*1.5+P.x*.35); g*=1.+rp*.09*uK.y*nearK; g=mix(g,cDry*1.06,smoothstep(.45,.9,n1.r)*.35*uK.y); }
@@ -213,7 +213,7 @@ export class Grass {
         float an=aO.z*61.; vec3 lp=position; lp.xz=r2g(an)*lp.xz*(1.+hsc*.4); lp.y*=hsc*.92;
         float gust=texture2D(uNoise,gp*.008-uWind*uTime*.035).r; vec2 wd=normalize(uWind)*(sin(uTime*2.1+gp.x*.35+gp.y*.2+aO.z*6.)*.12+(gust-.35)*1.05)*uGusts; lp.xz+=wd*aB*aB*hsc*.62; lp.y-=dot(wd,wd)*aB*hsc*.12;
         vec3 transformed=hsc<.04?vec3(0.,-999.,0.):vec3(gp.x+lp.x,gy+lp.y-.03,gp.y+lp.z);
-        vec3 gc=mix(cA,cB,smoothstep(.34,.66,n0.r*.55+n1.r*.45)); gc=mix(gc,cDry,smoothstep(.56,.8,n1.g*.5+n0.g*.35+n2.r*.25)*.75); vGc=mix(gc*(.74+.3*n2.r),mix(gc*1.12,cTip,.2+.4*aO.w),aB)*(.88+.24*fract(aO.z*17.)); vGc=mix(vGc,aO.z>.965?vec3(.75,.32,.5):vec3(.85,.62,.12),ta*step(.9,aB)*step(.55,n2.g)); vGc=mix(vGc,vec3(.8,.85,.92),uSnowG*aB*.6); vB=aB;`);
+        vec3 gc=mix(cA,cB,smoothstep(.2,.82,n0.r*.55+n1.r*.45)); gc=mix(gc,cDry,smoothstep(.5,1.,n1.g*.42+n0.g*.5+n2.r*.18)*.7); vGc=mix(gc*(.74+.3*n2.r),mix(gc*1.12,cTip,.2+.4*aO.w),aB)*(.88+.24*fract(aO.z*17.)); vGc=mix(vGc,aO.z>.965?vec3(.75,.32,.5):vec3(.85,.62,.12),ta*step(.9,aB)*step(.55,n2.g)); vGc=mix(vGc,vec3(.8,.85,.92),uSnowG*aB*.6); vB=aB;`);
       sd.fragmentShader = sd.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vGc; varying float vB; uniform vec3 uSunDir,uSunCol;').replace('#include <color_fragment>', 'diffuseColor.rgb=vGc;')
         .replace('#include <normal_fragment_begin>', 'vec3 normal=normalize((viewMatrix*vec4(0.,1.,0.,0.)).xyz); vec3 nonPerturbedNormal=normal;')
         .replace('#include <emissivemap_fragment>', 'vec3 vdir=normalize(vViewPosition); vec3 sdv=(viewMatrix*vec4(uSunDir,0.)).xyz; totalEmissiveRadiance+=vGc*uSunCol*pow(max(dot(-vdir,sdv),0.),3.)*.09*vB;');

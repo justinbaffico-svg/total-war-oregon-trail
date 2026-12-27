@@ -8,7 +8,8 @@
  *
  * Frame: header · heroes · walls · per-unit records · hot events (binary) · other events (JSON)
  */
-import { Anim, type AbilityId, type BUnit, type BattleEvent, type BattleSimApi, type Formation, type HeroInput, type HeroState, type Missile } from '@/core/types';
+import { UNITS } from '@/data/units';
+import { Anim, type AbilityId, type BUnit, type BattleSetup, type BattleEvent, type BattleSimApi, type Formation, type HeroInput, type HeroState, type Missile } from '@/core/types';
 
 export const MSG_SNAPSHOT = 1, MSG_INPUT = 2;
 const SPAN = 800, Q = SPAN / 65535; // metres per position step (1.2 cm), covers x,z in [-400,400]
@@ -42,26 +43,47 @@ class Reader {
 
 /* ───────────── shared description of an army, sent once as JSON ───────────── */
 export interface UnitInit { uid: string; side: 0 | 1; def: string; first: number; count: number; width: number; formation: Formation; isGeneral: boolean; xp: number; abilities: AbilityId[] }
-export interface BattleInit { t: 'init'; match: number; n: number; units: UnitInit[]; walls: number; heights: number; timeLimit: number }
+export interface BattleInit { t: 'init'; /** the room's match id, never reused */ match: string; n: number; units: UnitInit[]; walls: number; heights: number; timeLimit: number }
 /** cheap fingerprint of the terrain: both browsers must have generated the same battlefield */
 export function fieldPrint(h: Float32Array) { let a = 0; for (let i = 0; i < h.length; i += 97) a = (Math.imul(a, 31) + Math.round(h[i] * 20)) | 0; return a; }
-export function describe(sim: BattleSimApi, match: number): BattleInit {
+export function describe(sim: BattleSimApi, match: string): BattleInit {
   return { t: 'init', match, n: sim.soldiers.n, walls: sim.field.walls.length, heights: fieldPrint(sim.field.heights), timeLimit: sim.timeLimit, units: sim.units.map(u => ({ uid: u.uid, side: u.side, def: u.def.id, first: u.first, count: u.count, width: u.width, formation: u.formation, isGeneral: u.isGeneral, xp: u.xp, abilities: u.abilities.map(a => a.id) })) };
+}
+
+const ABILITIES = new Set<string>(UNITS.flatMap(u => u.abilities));
+/**
+ * Checks the host's description against the two armies both players agreed on and returns a rebuilt copy, or a reason.
+ * Everything that sizes an array or indexes one is settled here, before anything is allocated.
+ */
+export function checkInit(raw: unknown, setup: BattleSetup, scale: number, match: string, walls: number): BattleInit | string {
+  const d = raw as BattleInit; if (!d || typeof d !== 'object' || d.t !== 'init' || d.match !== match || !Array.isArray(d.units)) return 'not a battlefield';
+  const agreed = ([0, 1] as const).flatMap(side => setup.sides[side].units.map((u, k) => ({ side, uid: u.uid, def: u.def, xp: u.xp, count: u.count, lead: k === 0 && !!setup.sides[side].general }))); if (d.units.length !== agreed.length || d.units.length > 64) return 'wrong armies';
+  const units: UnitInit[] = []; let first = 0;
+  for (let i = 0; i < agreed.length; i++) {
+    const a = agreed[i], u = d.units[i]; if (!u || typeof u !== 'object' || u.uid !== a.uid || u.side !== a.side || u.def !== a.def || !!u.isGeneral !== a.lead) return 'wrong armies';
+    if (!Number.isInteger(u.count) || u.count < 1 || Math.abs(u.count - a.count * scale) > 1 || u.first !== first) return 'wrong headcount';
+    if (!Number.isFinite(u.width) || !FORMATIONS.includes(u.formation) || !Array.isArray(u.abilities) || u.abilities.length > 8 || !u.abilities.every(x => ABILITIES.has(x))) return 'garbled unit';
+    units.push({ uid: a.uid, side: a.side, def: a.def, first, count: u.count, width: Math.min(400, Math.max(.5, u.width)), formation: u.formation, isGeneral: a.lead, xp: a.xp, abilities: [...u.abilities] }); first += u.count;
+  }
+  if (d.n !== first || first > 65535) return 'wrong headcount'; if (d.walls !== walls) return 'different battlefield'; if (!Number.isFinite(d.timeLimit) || d.timeLimit < 60 || d.timeLimit > 7200) return 'bad clock';
+  return { t: 'init', match, n: first, units, walls, heights: Number.isFinite(d.heights) ? d.heights : 0, timeLimit: d.timeLimit };
 }
 
 /* ───────────── snapshot ───────────── */
 export interface Snapshot {
-  seq: number; /** sender clock, ms */ stamp: number; time: number; phase: 0 | 1 | 2; ready: [boolean, boolean]; deployLeft: number; balance: number; capture: number; key: boolean;
+  /** which generals are dead; only meaningful once the battle is over */ generals: [boolean, boolean]; seq: number; /** sender clock, ms */ stamp: number; time: number; phase: 0 | 1 | 2; ready: [boolean, boolean]; deployLeft: number; balance: number; capture: number; key: boolean;
   heroes: [HeroState | null, HeroState | null]; walls: { id: number; hp: number; broken: boolean }[];
   /** decoder-owned copies of every soldier at this instant */ x: Float32Array; z: Float32Array; rot: Uint8Array; yoff: Float32Array; flags: Uint8Array;
   units: UnitWire[]; events: BattleEvent[]; extra: Extra[]; bytes: number;
 }
 export type Extra = { t: 'fx'; u: number; e: string[]; s?: string };
-export interface UnitWire { x: number; z: number; facing: number; width: number; morale: number; fatigue: number; ammo: number; alive: number; kills: number; state: number; formation: number; bits: number; target: number; dest: { x: number; z: number; facing: number } | null; cds: number[]; act: number[] }
+export interface UnitWire { /** the state block arrived with this very frame */ fresh: boolean; x: number; z: number; facing: number; width: number; morale: number; fatigue: number; ammo: number; alive: number; kills: number; state: number; formation: number; bits: number; target: number; dest: { x: number; z: number; facing: number } | null; cds: number[]; act: number[] }
 /** soldier flags byte: anim (4 bits) · show · restart parity · lifted */
+/** unit bits: left the field for good */
+export const U_GONE = 128;
 export const F_SHOW = 16, F_PARITY = 32, F_LIFT = 64;
 const HOT = new Set<BattleEvent['t']>(['missile', 'impact', 'hit', 'death']);
-export interface SnapMeta { stamp: number; ready: [boolean, boolean]; deployLeft: number; key: boolean }
+export interface SnapMeta { stamp: number; ready: [boolean, boolean]; deployLeft: number; key: boolean; generals?: [boolean, boolean] }
 
 export class SnapEncoder {
   private w = new Writer(); private seq = 0; private n: number;
@@ -73,7 +95,7 @@ export class SnapEncoder {
   }
   encode(meta: SnapMeta, events: BattleEvent[]): Uint8Array {
     const sim = this.sim, S = sim.soldiers, w = this.w, key = meta.key || this.seq === 0; w.p = 0; w.need(1 << 14); const extra: Extra[] = [];
-    w.u8(MSG_SNAPSHOT); w.u8((key ? 1 : 0) | (meta.ready[0] ? 2 : 0) | (meta.ready[1] ? 4 : 0) | PHASES.indexOf(sim.phase) << 3); w.u16(this.seq++ & 65535); w.u32(meta.stamp >>> 0); w.f32(sim.time); w.u8(clampU(meta.deployLeft, 255)); w.u16(clampU(sim.balance * 65535, 65535)); w.u16(clampU(sim.captureProgress * 65535, 65535));
+    w.u8(MSG_SNAPSHOT); w.u8((key ? 1 : 0) | (meta.ready[0] ? 2 : 0) | (meta.ready[1] ? 4 : 0) | PHASES.indexOf(sim.phase) << 3 | (meta.generals?.[0] ? 32 : 0) | (meta.generals?.[1] ? 64 : 0)); w.u16(this.seq++ & 65535); w.u32(meta.stamp >>> 0); w.f32(sim.time); w.u8(clampU(meta.deployLeft, 255)); w.u16(clampU(sim.balance * 65535, 65535)); w.u16(clampU(sim.captureProgress * 65535, 65535));
     /* heroes */
     const H = sim.heroes; w.u8((H[0] ? 1 : 0) | (H[1] ? 2 : 0));
     for (const h of H) if (h) { w.u16(h.soldier); w.u8(h.unit); w.f32(h.hp); w.f32(h.hpMax); w.f32(h.stamina); w.f32(h.specialCd); w.u16(clampU(h.combo, 65535)); w.u16(clampU(h.kills, 65535)); }
@@ -104,7 +126,7 @@ export class SnapEncoder {
     /* state block: only when a quantised byte changed, and at half rate */
     if (key || ((this.seq + ui) & 1) === 0) {
       const p = w.p; w.u16(qp(u.x)); w.u16(qp(u.z)); w.u16(qa16(u.facing)); w.u16(clampU(u.width * 10, 65535)); w.u8(clampU(u.morale * 2, 255)); w.u8(clampU(u.fatigue * 2, 255)); w.u16(clampU(u.ammo, 65535)); w.u16(clampU(u.alive, 65535)); w.u16(clampU(u.kills, 65535));
-      w.u8(STATES.indexOf(u.state) | FORMATIONS.indexOf(u.formation) << 4); w.u8((u.running ? 1 : 0) | (u.fireAtWill ? 2 : 0) | (u.guard ? 4 : 0) | (u.skirmish ? 8 : 0) | (u.possessed ? 16 : 0) | (u.target != null ? 32 : 0) | (u.dest ? 64 : 0)); w.u8(u.target ?? 0);
+      w.u8(STATES.indexOf(u.state) | FORMATIONS.indexOf(u.formation) << 4); w.u8((u.running ? 1 : 0) | (u.fireAtWill ? 2 : 0) | (u.guard ? 4 : 0) | (u.skirmish ? 8 : 0) | (u.possessed ? 16 : 0) | (u.target != null ? 32 : 0) | (u.dest ? 64 : 0) | ((u as { gone?: boolean }).gone ? U_GONE : 0)); w.u8(u.target ?? 0);
       if (u.dest) { w.u16(qp(u.dest.x)); w.u16(qp(u.dest.z)); w.u16(qa16(u.dest.facing)); }
       for (const b of u.abilities) { w.u8(clampU(Math.ceil(b.cd * 2), 255)); w.u8(clampU(Math.ceil(b.active * 4), 255)); }
       const now = w.buf.subarray(p, w.p), was = this.last[ui]; let same = !key && was.length === now.length; for (let i = 0; same && i < now.length; i++) same = now[i] === was[i];
@@ -145,43 +167,77 @@ export class SnapEncoder {
 }
 const alive = (f: number) => !!(f & F_SHOW) && (f & 15) !== Anim.Dead && (f & 15) !== Anim.Die;
 
+const need = (ok: boolean) => { if (!ok) throw new RangeError('bad frame'); };
+const text = (v: unknown, max: number): string => { need(typeof v === 'string'); return (v as string).slice(0, max); };
+const real = (v: unknown, lo = -1e4, hi = 1e4): number => { need(typeof v === 'number' && v >= lo && v <= hi); return v as number; };
+const index = (v: unknown, n: number): number => { need(Number.isInteger(v) && (v as number) >= 0 && (v as number) < n); return v as number; };
+
 export class SnapDecoder {
   private qx: Int32Array; private qz: Int32Array; private rot: Uint8Array; private flags: Uint8Array; private yoff: Float32Array; private units: UnitWire[]; private pool: Snapshot[] = []; private seq = -1;
+  /** next state under construction: swapped in only when a whole frame has been read and checked */ private w: { qx: Int32Array; qz: Int32Array; rot: Uint8Array; flags: Uint8Array; yoff: Float32Array }; rejected = 0;
   constructor(private init: BattleInit) {
-    const n = init.n; this.qx = new Int32Array(n); this.qz = new Int32Array(n); this.rot = new Uint8Array(n); this.flags = new Uint8Array(n); this.yoff = new Float32Array(n);
-    this.units = init.units.map(u => ({ x: 0, z: 0, facing: 0, width: u.width, morale: 0, fatigue: 0, ammo: 0, alive: u.count, kills: 0, state: 0, formation: 0, bits: 0, target: 0, dest: null, cds: u.abilities.map(() => 0), act: u.abilities.map(() => 0) }));
+    const n = init.n; this.qx = new Int32Array(n); this.qz = new Int32Array(n); this.rot = new Uint8Array(n); this.flags = new Uint8Array(n); this.yoff = new Float32Array(n); this.w = { qx: new Int32Array(n), qz: new Int32Array(n), rot: new Uint8Array(n), flags: new Uint8Array(n), yoff: new Float32Array(n) };
+    this.units = init.units.map(u => ({ fresh: false, x: 0, z: 0, facing: 0, width: u.width, morale: 0, fatigue: 0, ammo: 0, alive: u.count, kills: 0, state: 0, formation: 0, bits: 0, target: 0, dest: null, cds: u.abilities.map(() => 0), act: u.abilities.map(() => 0) }));
   }
   recycle(s: Snapshot) { if (this.pool.length < 6) this.pool.push(s); }
-  /** null when a frame is missing (caller should ask for a key frame) */
+  /** null when a frame is missing or damaged: nothing has changed, and the caller should ask for a key frame */
   decode(buf: Uint8Array): Snapshot | null {
-    const r = new Reader(buf); if (r.u8() !== MSG_SNAPSHOT) return null; const b = r.u8(), key = !!(b & 1), seq = r.u16(); if (!key && (this.seq < 0 || seq !== ((this.seq + 1) & 65535))) return null; this.seq = seq;
-    const n = this.init.n, s: Snapshot = this.pool.pop() ?? { seq: 0, stamp: 0, time: 0, phase: 0, ready: [false, false], deployLeft: 0, balance: 0, capture: 0, key, heroes: [null, null], walls: [], x: new Float32Array(n), z: new Float32Array(n), rot: new Uint8Array(n), yoff: new Float32Array(n), flags: new Uint8Array(n), units: [], events: [], extra: [], bytes: 0 };
-    s.seq = seq; s.key = key; s.bytes = buf.length; s.ready = [!!(b & 2), !!(b & 4)]; s.phase = (b >> 3 & 3) as 0; s.stamp = r.u32(); s.time = r.f32(); s.deployLeft = r.u8(); s.balance = r.u16() / 65535; s.capture = r.u16() / 65535;
-    const hb = r.u8(); s.heroes = [null, null]; for (const k of [0, 1] as const) if (hb & 1 << k) s.heroes[k] = { soldier: r.u16(), unit: r.u8(), hp: r.f32(), hpMax: r.f32(), stamina: r.f32(), specialCd: r.f32(), combo: r.u16(), kills: r.u16() };
-    s.walls = []; for (let i = r.u16(); i > 0; i--) { const id = r.u16(), hp = r.u16(); s.walls.push({ id, hp: Math.max(0, hp - 1), broken: hp === 0 }); }
+    if (buf.length < 24 || buf.length > 65536 || buf[0] !== MSG_SNAPSHOT) { this.rejected++; return null; }
+    const key = !!(buf[1] & 1), seq = buf[2] | buf[3] << 8; if (!key && (this.seq < 0 || seq !== ((this.seq + 1) & 65535))) return null;
+    const n = this.init.n, s: Snapshot = this.pool.pop() ?? { generals: [false, false], seq: 0, stamp: 0, time: 0, phase: 0, ready: [false, false], deployLeft: 0, balance: 0, capture: 0, key, heroes: [null, null], walls: [], x: new Float32Array(n), z: new Float32Array(n), rot: new Uint8Array(n), yoff: new Float32Array(n), flags: new Uint8Array(n), units: [], events: [], extra: [], bytes: 0 };
+    const w = this.w; w.qx.set(this.qx); w.qz.set(this.qz); w.rot.set(this.rot); w.flags.set(this.flags); w.yoff.set(this.yoff);
+    try { this.read(buf, s, key, seq); } catch { this.rejected++; this.recycle(s); return null; }
+    /* commit */
+    this.w = { qx: this.qx, qz: this.qz, rot: this.rot, flags: this.flags, yoff: this.yoff }; this.qx = w.qx; this.qz = w.qz; this.rot = w.rot; this.flags = w.flags; this.yoff = w.yoff; this.units = s.units.map(u => ({ ...u, cds: [...u.cds], act: [...u.act] })); this.seq = seq;
+    return s;
+  }
+  /** throws on anything out of range; touches only `s` and the working copy */
+  private read(buf: Uint8Array, s: Snapshot, key: boolean, seq: number) {
+    const init = this.init, n = init.n, { qx, qz, rot, flags, yoff } = this.w, r = new Reader(buf), units = this.units.map(u => ({ ...u, fresh: false, cds: [...u.cds], act: [...u.act] })); r.p = 1; const b = r.u8(); r.p = 4;
+    const phase = b >> 3 & 3; need(phase < PHASES.length); s.seq = seq; s.key = key; s.bytes = buf.length; s.ready = [!!(b & 2), !!(b & 4)]; s.generals = [!!(b & 32), !!(b & 64)]; s.phase = phase as 0; s.stamp = r.u32(); s.time = real(r.f32(), 0, 1e5); s.deployLeft = r.u8(); s.balance = r.u16() / 65535; s.capture = r.u16() / 65535;
+    const hb = r.u8(); s.heroes = [null, null];
+    for (const k of [0, 1] as const) if (hb & 1 << k) { const soldier = index(r.u16(), n), unit = index(r.u8(), units.length), u = init.units[unit]; need(u.side === k && soldier >= u.first && soldier < u.first + u.count); s.heroes[k] = { soldier, unit, hp: real(r.f32(), -1e6, 1e6), hpMax: real(r.f32(), 0, 1e6), stamina: real(r.f32()), specialCd: real(r.f32()), combo: r.u16(), kills: r.u16() }; }
+    s.walls = []; const nw = r.u16(); need(nw <= init.walls); for (let i = 0; i < nw; i++) { const id = index(r.u16(), init.walls), hp = r.u16(); s.walls.push({ id, hp: Math.max(0, hp - 1), broken: hp === 0 }); }
+    let prev = -1, seen = 0; const flag = (i: number, f: number) => { need((f & 15) <= Anim.Climb); flags[i] = f; yoff[i] = f & F_LIFT ? r.u8() / 8 : 0; };
     for (;;) {
-      const ui = r.u8(); if (ui === 255) break; const def = this.init.units[ui], u = this.units[ui]; if (!def) return null; const bits = r.u8(), a = def.first, n = def.count;
+      const ui = r.u8(); if (ui === 255) break; need(ui < units.length && ui > prev); prev = ui; seen++; const def = init.units[ui], u = units[ui], bits = r.u8(), a = def.first, c = def.count; need(key ? (bits & ~2) === 33 : (bits & ~15) === 0);
       if (bits & 1) {
-        u.x = dp(r.u16()); u.z = dp(r.u16()); u.facing = da16(r.u16()); u.width = r.u16() / 10; u.morale = r.u8() / 2; u.fatigue = r.u8() / 2; u.ammo = r.u16(); u.alive = r.u16(); u.kills = r.u16(); const sf = r.u8(); u.state = sf & 15; u.formation = sf >> 4; u.bits = r.u8(); u.target = r.u8();
+        u.fresh = true; u.x = dp(r.u16()); u.z = dp(r.u16()); u.facing = da16(r.u16()); u.width = r.u16() / 10; u.morale = r.u8() / 2; u.fatigue = r.u8() / 2; u.ammo = r.u16(); u.alive = r.u16(); u.kills = r.u16(); const sf = r.u8(); u.state = sf & 15; u.formation = sf >> 4; u.bits = r.u8(); u.target = r.u8(); need(u.alive <= c && u.state < STATES.length && u.formation < FORMATIONS.length && (!(u.bits & 32) || u.target < units.length));
         u.dest = u.bits & 64 ? { x: dp(r.u16()), z: dp(r.u16()), facing: da16(r.u16()) } : null; for (let i = 0; i < u.cds.length; i++) { u.cds[i] = r.u8() / 2; u.act[i] = r.u8() / 4; }
       }
-      if (bits & 2) { const bx = r.i16(), bz = r.i16(); for (let i = a; i < a + n; i++) if (alive(this.flags[i])) { this.qx[i] += bx; this.qz[i] += bz; } }
-      if (bits & 32) for (let i = a; i < a + n; i++) { this.qx[i] = r.u16(); this.qz[i] = r.u16(); this.rot[i] = r.u8(); this.flags[i] = r.u8(); this.yoff[i] = this.flags[i] & F_LIFT ? r.u8() / 8 : 0; }
-      const mb = (n + 7) >> 3;
-      if (bits & 4) { const m = r.p; r.p += mb; for (let i = 0; i < n; i++) if (buf[m + (i >> 3)] & 1 << (i & 7)) { const dx = r.i8(); if (dx === -128) { this.qx[a + i] = r.u16(); this.qz[a + i] = r.u16(); } else { this.qx[a + i] += dx * NUDGE; this.qz[a + i] += r.i8() * NUDGE; } } }
-      if (bits & 8) { const m = r.p; r.p += mb; for (let i = 0; i < n; i++) if (buf[m + (i >> 3)] & 1 << (i & 7)) { this.rot[a + i] = r.u8(); const f = this.flags[a + i] = r.u8(); this.yoff[a + i] = f & F_LIFT ? r.u8() / 8 : 0; } }
+      if (bits & 2) { const bx = r.i16(), bz = r.i16(); for (let i = a; i < a + c; i++) if (alive(flags[i])) { qx[i] += bx; qz[i] += bz; } }
+      if (bits & 32) for (let i = a; i < a + c; i++) { qx[i] = r.u16(); qz[i] = r.u16(); rot[i] = r.u8(); flag(i, r.u8()); }
+      const mb = (c + 7) >> 3;
+      if (bits & 4) { const m = r.p; r.p += mb; need(r.p <= buf.length); for (let i = 0; i < c; i++) if (buf[m + (i >> 3)] & 1 << (i & 7)) { const dx = r.i8(); if (dx === -128) { qx[a + i] = r.u16(); qz[a + i] = r.u16(); } else { qx[a + i] += dx * NUDGE; qz[a + i] += r.i8() * NUDGE; } } }
+      if (bits & 8) { const m = r.p; r.p += mb; need(r.p <= buf.length); for (let i = 0; i < c; i++) if (buf[m + (i >> 3)] & 1 << (i & 7)) { rot[a + i] = r.u8(); flag(a + i, r.u8()); } }
     }
-    for (let i = 0; i < n; i++) { s.x[i] = this.qx[i] * Q - SPAN / 2; s.z[i] = this.qz[i] * Q - SPAN / 2; } s.rot.set(this.rot); s.flags.set(this.flags); s.yoff.set(this.yoff);
-    s.units = this.units.map(u => ({ ...u, cds: [...u.cds], act: [...u.act] })); s.events = [];
+    need(!key || seen === units.length);
+    for (let i = 0; i < n; i++) { need(qx[i] > -2000 && qx[i] < 67535 && qz[i] > -2000 && qz[i] < 67535); s.x[i] = qx[i] * Q - SPAN / 2; s.z[i] = qz[i] * Q - SPAN / 2; } s.rot.set(rot); s.flags.set(flags); s.yoff.set(yoff); s.units = units; s.events = [];
     for (let k = r.u16(); k > 0; k--) {
       const t = r.u8(), f = r.u8();
       if (t === 1) { const x0 = dp(r.u16()), z0 = dp(r.u16()), x1 = dp(r.u16()), z1 = dp(r.u16()), y0 = r.i16() / 50, y1 = r.i16() / 50, dur = r.u16() / 1000, arc = r.u16() / 100, splash = r.u8() / 10; s.events.push({ t: 'missile', kind: MISSILES[f & 127] ?? 'rock', side: f >> 7 as 0 | 1, x0, y0, z0, x1, y1, z1, dur, arc, splash }); }
       else if (t === 2) { const x = dp(r.u16()), z = dp(r.u16()), y = r.i16() / 50; s.events.push({ t: 'impact', kind: MISSILES[f] ?? 'rock', x, y, z, splash: r.u8() / 10 }); }
       else if (t === 3) { const x = dp(r.u16()), z = dp(r.u16()); s.events.push({ t: 'hit', x, z, y: r.i16() / 50, heavy: !!(f & 1), block: !!(f & 2) }); }
-      else { const soldier = r.u16(), x = dp(r.u16()), z = dp(r.u16()); s.events.push({ t: 'death', soldier, x, z, y: r.i16() / 50, heavy: !!(f & 1) }); }
+      else { need(t === 4); const soldier = index(r.u16(), n), x = dp(r.u16()), z = dp(r.u16()); s.events.push({ t: 'death', soldier, x, z, y: r.i16() / 50, heavy: !!(f & 1) }); }
     }
-    const jl = r.u16(); s.extra = []; if (jl) { const [cold, extra] = JSON.parse(new TextDecoder().decode(buf.subarray(r.p, r.p + jl))) as [BattleEvent[], Extra[]]; s.events.push(...cold); s.extra = extra; }
-    return s;
+    const jl = r.u16(); need(r.p + jl === buf.length); s.extra = [];
+    if (jl) {
+      const j = JSON.parse(new TextDecoder().decode(buf.subarray(r.p, r.p + jl))) as [unknown[], Extra[]]; need(Array.isArray(j) && Array.isArray(j[0]) && Array.isArray(j[1]) && j[0].length <= 4096 && j[1].length <= 4 * units.length);
+      for (const e of j[0]) { const c = this.cold(e); if (c) s.events.push(c); }
+      for (const x of j[1]) { need(!!x && typeof x === 'object' && Array.isArray(x.e) && x.e.length <= 32); s.extra.push({ t: 'fx', u: index(x.u, units.length), e: x.e.map(q => text(q, 40)), ...(x.s != null ? { s: text(x.s, 80) } : {}) }); }
+    }
+  }
+  /** rebuilds one JSON event; an unknown kind is skipped so a newer host does not break an older guest */
+  private cold(raw: unknown): BattleEvent | null {
+    const e = raw as Record<string, unknown>, U = this.init.units.length, xz = () => ({ x: real(e.x), z: real(e.z) }), side = () => index(e.side, 2) as 0 | 1; need(!!e && typeof e === 'object');
+    switch (e.t) {
+      case 'charge': return { t: 'charge', unit: index(e.unit, U), ...xz() }; case 'rout': case 'rally': case 'shatter': return { t: e.t, unit: index(e.unit, U) };
+      case 'ability': need(ABILITIES.has(e.id as string)); return { t: 'ability', unit: index(e.unit, U), id: e.id as AbilityId, ...xz(), r: real(e.r, 0, 1000) };
+      case 'wall': return { t: 'wall', wall: index(e.wall, this.init.walls), ...xz(), broken: !!e.broken }; case 'bark': return { t: 'bark', unit: index(e.unit, U), text: text(e.text, 160) };
+      case 'announce': return { t: 'announce', text: text(e.text, 200), tone: e.tone === 'good' || e.tone === 'bad' ? e.tone : 'info' }; case 'capture': return { t: 'capture', pct: real(e.pct, 0, 1), side: side() };
+      case 'heroHit': return { t: 'heroHit', dmg: real(e.dmg, 0, 1e6) }; case 'heroKill': return { t: 'heroKill', n: index(e.n, 65536) }; case 'heroDead': return { t: 'heroDead' }; case 'end': return { t: 'end', winner: index(e.winner, 2) as 0 | 1 };
+    }
+    return null;
   }
 }
 /** angle byte → radians */
@@ -193,7 +249,7 @@ export function encodeInput(i: HeroInput): Uint8Array {
   d.setInt8(2, Math.round(Math.max(-1, Math.min(1, i.mx || 0)) * 127)); d.setInt8(3, Math.round(Math.max(-1, Math.min(1, i.mz || 0)) * 127)); d.setUint16(4, qa16(i.yaw || 0), true); d.setFloat32(6, i.aimX || 0, true); d.setFloat32(10, i.aimZ || 0, true); d.setFloat32(14, i.aimY || 0, true); return b;
 }
 export function decodeInput(b: Uint8Array, out: HeroInput): boolean {
-  if (b.length !== 18 || b[0] !== MSG_INPUT) return false; const d = new DataView(b.buffer, b.byteOffset), f = b[1], x = d.getFloat32(6, true), z = d.getFloat32(10, true), y = d.getFloat32(14, true); if (![x, y, z].every(Number.isFinite)) return false;
+  if (b.length !== 18 || b[0] !== MSG_INPUT) return false; const d = new DataView(b.buffer, b.byteOffset), f = b[1], x = d.getFloat32(6, true), z = d.getFloat32(10, true), y = d.getFloat32(14, true); if (![x, y, z].every(v => Math.abs(v) < 5000)) return false;
   let mx = d.getInt8(2) / 127, mz = d.getInt8(3) / 127; const l = Math.hypot(mx, mz); if (l > 1) { mx /= l; mz /= l; } let yaw = da16(d.getUint16(4, true)); if (yaw > Math.PI) yaw -= TAU;
   Object.assign(out, { mx, mz, yaw, run: !!(f & 1), attack: !!(f & 2), heavy: !!(f & 4), block: !!(f & 8), dodge: !!(f & 16), shoot: !!(f & 32), special: !!(f & 64), aimX: x, aimY: y, aimZ: z }); return true;
 }

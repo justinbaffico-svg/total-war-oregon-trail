@@ -42,11 +42,11 @@ export function unitMaterials(b: Baked, team: string, trim: string, crew = 0): {
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + FRAG).replace('#include <color_fragment>', 'diffuseColor.rgb = vUCol;')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, .26, vUFx.x);')
       .replace('#include <emissivemap_fragment>', /* glsl */`
-        { vec3 uV = normalize(vViewPosition); float fr = 1. - saturate(dot(normal, uV)); totalEmissiveRadiance += vUCol * vUFx.y * 2.6; totalEmissiveRadiance += vUCol * fr * fr * .22;
+        { vec3 uV = normalize(vViewPosition); float fr = 1. - saturate(dot(normal, uV)); totalEmissiveRadiance += vUCol * vUFx.y * 2.6; totalEmissiveRadiance += vUCol * (.11 + fr * fr * .3);
           if (vUFx.z > .5) { vec3 g = floor(vULoc * 34.); float r = fract(sin(dot(g, vec3(12.98, 78.23, 37.7))) * 43758.5), t = fract(r * 7. + uT * .35 + dot(normal, uV) * 2.5); diffuseColor.rgb *= .72 + .7 * r; totalEmissiveRadiance += (vUCol * .6 + .4) * smoothstep(.9, 1., t) * 1.5; }
           totalEmissiveRadiance += uRim * vUFx.w * (pow(fr, 3.2) * 1.5 + .018); }`);
   };
-  mat.customProgramCacheKey = () => 'unit-v1';
+  mat.customProgramCacheKey = () => 'unit-v2';
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   depth.onBeforeCompile = s => { Object.assign(s.uniforms, u); s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + VERT).replace('#include <begin_vertex>', 'uSkin(position, vec3(0., 1., 0.)); vec3 transformed = uP; vUCol = vec3(0.); vUFx = vec4(0.); vULoc = position;'); };
   depth.customProgramCacheKey = () => 'unit-depth-v1'; return { mat, depth, u };

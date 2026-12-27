@@ -105,6 +105,11 @@ export function scoreBattle(r: BattleResult, setup: BattleSetup): number {
   return Math.max(0, Math.round(pts * odds * (1 + .1 * setup.difficulty)));
 }
 
+/** The most anybody could score in this exact battle. The server refuses anything above it. */
+export function maxScore(setup: BattleSetup): number {
+  const me = (setup.playerSide ?? 0) as 0 | 1, all = (s: 0 | 1, left: boolean) => ({ units: setup.sides[s].units.map(u => ({ uid: u.uid, remaining: left ? u.count : 0, kills: 0 })), generalDead: !left, lost: left ? 0 : setup.sides[s].units.reduce((n, u) => n + u.count, 0), kills: 0 }), foe = setup.sides[me ? 0 : 1].units.reduce((n, u) => n + u.count, 0);
+  return scoreBattle({ id: setup.id, winner: me, seconds: 0, heroKills: foe, sides: [all(0, me === 0), all(1, me === 1)] }, setup);
+}
 /** six canned lines, same index on both ends */
 export const emotes = (f: FactionId): string[] => { const l = FACTION[f].lines, at = (a: string[], i: number) => a[Math.min(i, a.length - 1)] ?? '...'; return [at(l.greet, 0), at(l.war, 1), at(l.charge, 0), at(l.refuse, 0), at(l.rout, 0), at(l.victory, 0)]; };
 export const ALL_FACTIONS = FACTIONS.map(f => f.id);

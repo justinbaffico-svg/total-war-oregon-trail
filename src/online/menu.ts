@@ -9,7 +9,7 @@ import { showLeaderboards } from './leaderboards';
 import { crestBox, describeOpts, plate, ratingShield, screen, vms } from './parts';
 import { runRoom } from './room';
 
-export interface OnlineShell { engine: Engine; audio: AudioApi; net: Net; /** room code from a share link */ join?: string; runBattle(sim: BattleSimApi, setup: BattleSetup, opts?: { onView?: (v: BattleViewApi) => void }): Promise<BattleResult | null> }
+export interface OnlineShell { engine: Engine; audio: AudioApi; net: Net; /** room code from a share link */ join?: string; runBattle(sim: BattleSimApi, setup: BattleSetup, opts?: { /** called off: no results page */ voided?: () => boolean; onView?: (v: BattleViewApi) => void }): Promise<BattleResult | null> }
 
 /** Resolves when the player goes back to the title. */
 export async function showOnlineMenu(root: HTMLElement, g: OnlineShell): Promise<void> {
