@@ -135,7 +135,7 @@ export interface RegionState {
   recruit: { unit: string; turns: number }[]; garrison: UnitInst[]; damage: number; tax: 0 | 1 | 2 | 3;
 }
 export type Treaty = 'war' | 'peace' | 'nap' | 'trade' | 'alliance' | 'vassal' | 'overlord';
-export interface Relation { score: number; treaty: Treaty; trade: boolean; since: number; truceUntil: number; mood: string[] }
+export interface Relation { score: number; treaty: Treaty; trade: boolean; since: number; truceUntil: number; mood: string[]; /** sim-internal: recent incidents that colour the mood until they expire */ events?: { text: string; v: number; until: number }[] }
 export interface PartyMember { name: string; role: 'Driver' | 'Mechanic' | 'Cook' | 'Medic' | 'DJ'; health: number; ailment: string | null; alive: boolean }
 export interface Tombstone { x: number; z: number; name: string; epitaph: string; turn: number }
 export interface FactionState {

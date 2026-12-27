@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+/** node dev/audio.mjs <base url> [moods|factions|sfx|amb|stress] [--wav] : renders through headless Chrome, prints levels, dumps WAVs to .shots/audio */
+import { chromium } from 'playwright';
+import { mkdirSync, writeFileSync } from 'node:fs';
+const url = process.argv[2], what = process.argv[3] ?? 'moods', dump = process.argv.includes('--wav'); mkdirSync('.shots/audio', { recursive: true });
+const b = await chromium.launch({ channel: 'chromium', headless: true }), p = await b.newPage(); p.on('pageerror', e => console.log('PAGEERROR', e.message)); p.on('console', m => { if (!/404/.test(m.text()) && (m.type() === 'error' || m.type() === 'warning')) console.log(m.type(), m.text()); });
+await p.goto(url + '/dev/audio.html'); await p.waitForFunction('window.bench');
+const F = ['deseret', 'chaz', 'dads', 'stumptown', 'tech', 'bigsky', 'highcmd', 'house', 'spuds', 'jefferson', 'burners', 'wyoming'], M = ['menu', 'campaign', 'winter', 'battle', 'siege', 'trail', 'victory', 'defeat'], secs = +(process.argv.find(a => a.startsWith('--s='))?.slice(4) ?? 60);
+const jobs = what === 'moods' ? M.map(m => [m, 'mood', [m, null, secs]]) : what === 'factions' ? F.map(f => ['campaign_' + f, 'mood', ['campaign', f, secs]]) : what === 'fbattle' ? F.map(f => ['battle_' + f, 'mood', ['battle', f, secs]]) : what === 'sfx' ? Object.entries(await p.evaluate('Object.fromEntries(Object.entries(SFX).map(([k,v])=>[k,v.vars]))')).flatMap(([s, n]) => Array.from({ length: n }, (_, i) => [`sfx_${s}_${i}`, 'sfx', [s, i]])) : what === 'amb' ? ['wind', 'birds', 'battle', 'rain'].flatMap(k => [.25, 1].map(l => [`amb_${k}_${l}`, 'amb', [k, l, 24]])) : what === 'parts' ? JSON.parse(process.argv[4]).map(a => [(a[0] || a[1].slice(0, 2).join('/')).slice(0, 30), 'part', a]) : [['stress', 'stress', [20]], ['handoffs', 'handoffs', []]];
+for (const [name, kind, args] of jobs) { const r = await p.evaluate(([k, a, d]) => window.bench(k, a.map(x => x ?? undefined), d), [kind, args, dump]); if (r.wav) writeFileSync(`.shots/audio/${name}.wav`, Buffer.from(r.wav, 'base64')); console.log(name.padEnd(22), `A ${r.aw}  pk ${r.peak}  rms ${r.rms}  act ${r.act}  len ${r.len}  gap ${r.gap}  hot ${r.hot} nan ${r.nan}  bands ${r.bands.join('/')}  ${r.ms}ms  ${r.seg.length > 1 ? r.seg.join(' ') : ''}`); }
+await b.close();

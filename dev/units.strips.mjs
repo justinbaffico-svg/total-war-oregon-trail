@@ -1,0 +1,6 @@
+// node strips.mjs out.png "query1" "query2" ... : renders strips and stacks them into one image
+import { chromium } from 'playwright'; import { writeFileSync } from 'node:fs';
+const [out, ...qs] = process.argv.slice(2), W = +(process.env.W || 1500), H = +(process.env.H || 300), COLS = +(process.env.COLS || 1);
+const b = await chromium.launch({ channel: 'chromium', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] }); const p = await b.newPage({ viewport: { width: W, height: H } }); const errs = new Set(); p.on('console', m => m.type() === 'error' && !/404/.test(m.text()) && errs.add(m.text().slice(0, 500))); p.on('pageerror', e => errs.add('PE ' + e.message + (e.stack || '').slice(0, 400)));
+const shots = []; for (const q of qs) { await p.goto('http://127.0.0.1:5203/dev/units.html?' + q); await p.waitForTimeout(+(process.env.WAIT || 1800)); shots.push((await p.screenshot()).toString('base64')); }
+const pg = await b.newPage({ viewport: { width: W * COLS, height: H * Math.ceil(qs.length / COLS) } }); await pg.setContent(`<body style="margin:0;display:grid;grid-template-columns:repeat(${COLS},${W}px)">${shots.map(s => `<img style="display:block" src="data:image/png;base64,${s}">`).join('')}`); await pg.waitForTimeout(300); await pg.screenshot({ path: out }); console.log([...errs].join('\n') || 'clean'); await b.close();
