@@ -5,7 +5,7 @@ export interface BusMap {
   /** right click / long-press / tap-with-army-selected on the map */ order: { x: number; z: number };
   /** pointer hovering a would-be move while an army is selected */ hoverOrder: { x: number; z: number } | null;
   focus: Vec2; simEvents: SimEvent[]; stateChanged: void; toast: { text: string; kind?: string; at?: Vec2 };
-  openPanel: string; battleEvents: BattleEvent[]; battleSelect: number[]; settings: void;
+  openPanel: string; battleEvents: BattleEvent[]; battleSelect: number[]; settings: void; /** the list of saved campaigns, or how it is shared, changed */ saves: void;
 }
 type Fn<T> = (v: T) => void;
 class Bus {

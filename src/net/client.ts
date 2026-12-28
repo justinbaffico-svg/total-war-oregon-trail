@@ -3,13 +3,15 @@ import type { BoardId, FactionId, NetApi, ScoreRow } from '@/core/types';
 import { cleanName, randomCallsign, type FromLobby, type FromRoom, type OpenRoom, type ToLobby, type ToRoom } from './shared';
 import type { Link, Peer } from './remote';
 
-const KEY = 'twot.player';
+const KEY = 'twot.player', BEFORE = 'twot.player.before';
 export interface Profile { name: string; elo: number; w: number; l: number }
 export interface Net extends NetApi {
   readonly id: string; readonly token: string; profile: Profile | null; /** players connected right now, from the last health check */ population: number;
   /** false = the server refused the name */ rename(n: string): Promise<{ ok: boolean; reason?: string }>;
   check(): Promise<boolean>; refresh(): Promise<Profile | null>; createRoom(isPublic: boolean): Promise<{ ok: boolean; code?: string; reason?: string }>; rooms(): Promise<OpenRoom[]>;
   /** null = could not reach the server (as opposed to an empty board) */ board(b: BoardId, day?: string): Promise<ScoreRow[] | null>;
+  /** any endpoint, with this player's papers attached. null = no answer */ post<T>(path: string, body?: Record<string, unknown>, ms?: number): Promise<T | null>;
+  /** a token for a player that lives on another device */ freshToken(): string; adopt(id: string, token: string, name: string): void; /** stop being that player; back to whoever this device was before */ forget(): void; /** the server's spelling of our name, after a change on another device */ named(n: string): void;
   room(code: string, spectate?: boolean): RoomSocket; lobby(): LobbySocket;
 }
 
@@ -23,7 +25,8 @@ const hex = (n: number) => { const b = new Uint8Array(n); crypto.getRandomValues
 
 export function createNet(): Net {
   const root = base(); let me = { id: '', token: '', name: '' };
-  try { const s = JSON.parse(localStorage.getItem(KEY) ?? 'null'); if (s && /^[a-f0-9]{16,40}$/.test(s.id) && /^[a-f0-9]{32,80}$/.test(s.token)) me = { id: s.id, token: s.token, name: cleanName(s.name) ?? '' }; } catch { /* storage unavailable: this visit gets a temporary identity */ }
+  const stored = (key: string) => { try { const s = JSON.parse(localStorage.getItem(key) ?? 'null'); if (s && /^[a-f0-9]{16,40}$/.test(s.id) && /^[a-f0-9]{32,80}$/.test(s.token)) return { id: s.id as string, token: s.token as string, name: cleanName(s.name) ?? '' }; } catch { /* storage unavailable: this visit gets a temporary identity */ } return null; };
+  me = stored(KEY) ?? me;
   if (!me.id) me = { id: hex(12), token: hex(24), name: '' }; if (!me.name) me.name = randomCallsign(Math.random);
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(me)); } catch { /* ignore */ } }; save();
   async function call<T>(path: string, body?: unknown, ms = 8000): Promise<T | null> {
@@ -33,6 +36,7 @@ export function createNet(): Net {
       if (!(r.headers.get('content-type') ?? '').includes('json')) return null; return await r.json() as T;
     } catch { return null; } finally { clearTimeout(timer); }
   }
+  /* another tab linked or unlinked this browser */ if (typeof document !== 'undefined') addEventListener('storage', e => { if (e.key === KEY) me = stored(KEY) ?? me; });
   const creds = () => ({ id: me.id, token: me.token, name: me.name });
   const net: Net = {
     get id() { return me.id; }, get token() { return me.token; }, get callsign() { return me.name; }, online: false, profile: null, population: 0,
@@ -48,6 +52,10 @@ export function createNet(): Net {
     async board(board, day) { const r = await call<{ ok: boolean; rows: ScoreRow[] }>(`top?board=${board}${day ? '&day=' + encodeURIComponent(day) : ''}&id=${me.id}`); net.online = !!r?.ok || net.online && !!r; return r?.ok && Array.isArray(r.rows) ? r.rows : null; },
     async createRoom(isPublic) { return await call<{ ok: boolean; code?: string; reason?: string }>('rooms', { ...creds(), public: isPublic }) ?? { ok: false, reason: 'No signal. Check your connection and try again.' }; },
     async rooms() { return (await call<{ ok: boolean; rooms: OpenRoom[] }>('rooms'))?.rooms ?? []; },
+    post: (path, body, ms) => call(path, { ...creds(), ...body }, ms), freshToken: () => hex(24),
+    adopt(id, token, name) { try { if (!localStorage.getItem(BEFORE)) localStorage.setItem(BEFORE, JSON.stringify(me)); } catch { /* ignore */ } me = { id, token, name: cleanName(name) ?? me.name }; save(); net.profile = null; },
+    forget() { me = stored(BEFORE) ?? { id: hex(12), token: hex(24), name: me.name }; try { localStorage.removeItem(BEFORE); } catch { /* ignore */ } if (!me.name) me.name = randomCallsign(Math.random); save(); net.profile = null; },
+    named(n) { const c = cleanName(n); if (c && c !== me.name) { me.name = c; save(); } },
     room: (code, spectate) => new RoomSocket(root, code, creds, !!spectate), lobby: () => new LobbySocket(root, creds),
   };
   if (typeof document !== 'undefined') { void net.check(); setInterval(() => { if (!document.hidden) void net.check(); }, 90e3); addEventListener('online', () => void net.check()); addEventListener('offline', () => { net.online = false; }); }

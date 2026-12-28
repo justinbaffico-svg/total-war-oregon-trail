@@ -325,6 +325,6 @@ export interface BattleViewApi { selected: number[]; setSelected(ids: number[]):
 /** What the campaign HUD may call. `issue` runs the command, animates resulting events and refreshes everything. */
 export interface GameApi {
   sim: CampaignSimApi; view: CampaignViewApi; audio: AudioApi; net: NetApi; busy: boolean;
-  issue(cmd: Command): Promise<CmdResult>; endTurn(): Promise<void>; save(slot: string): boolean; saves(): { slot: string; label: string; at: number }[]; load(slot: string): Promise<void>; quitToTitle(): void; openLeaderboards(): void;
+  issue(cmd: Command): Promise<CmdResult>; endTurn(): Promise<void>; save(slot: string): boolean; saves(): { slot: string; label: string; at: number }[]; load(slot: string): Promise<void>; quitToTitle(): void; openLeaderboards(): void; openDevices(): void; /** one line about cloud saves */ cloudNote(): string;
 }
-export interface TitleApi { audio: AudioApi; net: NetApi; canContinue: boolean; onNew(): void; onContinue(): void; onLoad(slot: string): void; saves(): { slot: string; label: string; at: number }[]; onCustomBattle(): void; onOnline(): void; onDaily(): void; onLeaderboards(): void; onHunt(): void; onSettings(): void }
+export interface TitleApi { audio: AudioApi; net: NetApi; onNew(): void; onContinue(): void; onLoad(slot: string): void; saves(): { slot: string; label: string; at: number }[]; onCustomBattle(): void; onOnline(): void; onDaily(): void; onLeaderboards(): void; onHunt(): void; onSettings(): void; onDevices(): void; linked(): boolean }

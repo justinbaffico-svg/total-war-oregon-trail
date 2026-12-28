@@ -23,6 +23,20 @@ export const CODE_LEN = 4;
 export const makeCode = (rand: () => number, len = CODE_LEN) => Array.from({ length: len }, () => CODE_ALPHABET[Math.floor(rand() * CODE_ALPHABET.length)]).join('');
 export const cleanCode = (s: unknown): string | null => { const c = String(s ?? '').toUpperCase().replace(/[^A-Z]/g, ''); return (c.length === 4 || c.length === 5) && [...c].every(x => CODE_ALPHABET.includes(x)) ? c : null; };
 
+/* ───────────── linked devices and cloud saves ───────────── */
+/** pairing codes work once and expire quickly; recovery codes are twice as long and last until replaced */
+export const LINK_LEN = 8, RECOVERY_LEN = 16, LINK_MS = 10 * 60_000, MAX_DEVICES = 10;
+export const cleanLink = (s: unknown): string | null => { const c = String(s ?? '').slice(0, 80).toUpperCase().replace(/[^A-Z]/g, ''); return (c.length === LINK_LEN || c.length === RECOVERY_LEN) && [...c].every(x => CODE_ALPHABET.includes(x)) ? c : null; };
+/** ABCDEFGH -> ABCD EFGH */
+export const spaced = (c: string) => c.replace(/(.{4})(?=.)/g, '$1 ');
+export const SAVE_SLOTS = ['auto', '1', '2', '3'] as const;
+export type SaveSlot = typeof SAVE_SLOTS[number];
+export const isSlot = (s: unknown): s is SaveSlot => (SAVE_SLOTS as readonly unknown[]).includes(s);
+/** characters, packed. A late campaign is about 40,000 */
+export const MAX_SAVE = 600_000;
+export interface SaveMeta { slot: SaveSlot; /** goes up by one with every write */ rev: number; at: number; label: string; /** human name of the device that wrote it */ device: string; /** id of the browser that wrote it */ by: string }
+export type PutResult = { ok: true; rev: number } | { ok: false; reason: string; /** somebody else wrote since `base` */ conflict?: SaveMeta };
+
 /* ───────────── names ───────────── */
 const rot13 = (s: string) => s.replace(/[a-z]/g, c => String.fromCharCode((c.charCodeAt(0) - 84) % 26 + 97));
 /** matched anywhere, after un-leeting. Stored rot13 so the source stays readable at work. */

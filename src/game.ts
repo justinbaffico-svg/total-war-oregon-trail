@@ -8,18 +8,23 @@ import { UNIT, UNITS } from './data/units';
 import { REGION } from './data/regions';
 import { createAudio } from './audio';
 import { createNet } from './net/client';
+import { Cloud, SAVE, deviceName, type LocalSave } from './net/cloud';
+import type { SaveMeta } from './net/shared';
 import { CampaignSim } from './campaign/sim';
 import { CampaignView } from './campaign/view';
 import { BattleSim } from './battle/sim';
 import { BattleView } from './battle/view';
 import { BattleHUD } from './ui/battle';
-import { CampaignHUD, showBattleOffer, showBattleResults, showCaptured, showDiploOffer, showFactionSelect, showGameOver, showLoading, showSettings, showTitle, toast } from './ui';
-import { confirmBox } from './ui/common';
+import { CampaignHUD, showBattleOffer, showBattleResults, showCaptured, showDiploOffer, showFactionSelect, showGameOver, showLoading, showSettings, showTitle, acceptLink, cloudNote, showDevices, showSplit, thing, toast } from './ui';
+import { confirmBox, overlayOpen } from './ui/common';
 import { showEpitaph, showOutcome, showTrailEvent, playHunt } from './oregon/ui';
 import { dailyChallenge, scoreBattle, showCustomBattle, showLeaderboards, showOnlineMenu } from './online';
 
-const SAVE = 'twot.save.';
 const nextFrame = () => new Promise<void>(r => requestAnimationFrame(() => setTimeout(r, 0)));
+/** browsers may refuse storage altogether */
+const localStore = () => ({ getItem: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, setItem: (k: string, v: string) => localStorage.setItem(k, v), removeItem: (k: string) => { try { localStorage.removeItem(k); } catch { /* nothing to remove */ } } });
+/** the same campaign at two points in time */
+const sameTrail = (a: LocalSave, b: LocalSave) => { const x = JSON.parse(a.json) as CampaignState, y = JSON.parse(b.json) as CampaignState; return x.seed === y.seed && x.player === y.player && JSON.stringify(x.party.map(p => p.name)) === JSON.stringify(y.party.map(p => p.name)); };
 
 export class App {
   engine: Engine; audio = createAudio(); net = createNet(); geo!: Geo; game: Campaign | null = null; private closeTitle: (() => void) | null = null;
@@ -28,29 +33,63 @@ export class App {
     const unlock = () => { this.audio.unlock(); this.applyVolumes(); }; addEventListener('pointerdown', unlock, { once: true }); addEventListener('keydown', unlock, { once: true });
     bus.on('settings', () => { this.applyVolumes(); this.engine.resize(); });
     document.addEventListener('visibilitychange', () => { this.engine.paused = document.hidden && !this.inOnlineBattle; });
+    /* linked devices: hand the game over when this one is put down, look for news when it is picked up */
+    let last = 0, idle = 0; const look = () => { if (document.hidden || Date.now() - last < 4000) return; last = Date.now(); void this.catchUp(); };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.game?.keep(); else look(); }); addEventListener('focus', look); addEventListener('online', look); addEventListener('pagehide', () => this.game?.keep()); setInterval(look, 60e3);
+    addEventListener('hashchange', () => { if (this.closeTitle) this.takeLink(); });
+    bus.on('stateChanged', () => { clearTimeout(idle); if (this.cloud.on) idle = window.setTimeout(() => this.game?.keep(), 12e3); });
+    this.cloud.onChange = () => { if (this.closeTitle) bus.emit('saves', undefined); }; this.cloud.onConflict = () => void this.catchUp();
   }
+  cloud = new Cloud({ store: localStore(), post: (p, b, ms) => this.net.post(p, b, ms), device: deviceName(), named: n => this.net.named(n), expelled: () => { this.net.forget(); toast('This device was unlinked from your others. Its campaigns are still here.', 'war'); bus.emit('saves', undefined); } });
+  private asking = false; private snooze = 0;
+  /** Trade saves with the player's other devices. Never interrupts a battle, an event or an open window. */
+  async catchUp(quiet = false) {
+    const c = this.cloud, g = this.game, free = () => this.game === g && !overlayOpen() && (g ? !g.busy : !!this.closeTitle); if (!c.on || this.asking || !free()) return; this.asking = true;
+    try {
+      g?.keep(); const r = await c.sync(g ? ['auto'] : []); if (!c.on) return;
+      if (r.pulled.length && !g) { bus.emit('saves', undefined); const m = r.pulled.sort((a, b) => b.at - a.at)[0]; if (!quiet) toast(`${m.label}, fresh from ${thing(m.device)}.`); }
+      if (g && r.ahead.length && free()) {
+        const there = await c.peek('auto'), here = c.local('auto'); if (there && here && free() && g.matches(here)) {
+          if (there.json === here.json) await c.settle('auto', 'there', false);
+          else if (sameTrail(there, here)) { const m = r.ahead[0]; if ((await c.settle('auto', 'there', false)).ok && free()) { await this.resumeSlot('auto'); toast(`Caught up with ${thing(m.device)}. ${there.label}.`); } }
+        }
+      }
+      if (Date.now() < this.snooze) return; for (const m of r.conflicts) { if (!free()) return; if (!await this.fork(m, !!g)) return; }
+    } catch (e) { console.error('catching up', e); } finally { this.asking = false; }
+  }
+  private async fork(m: SaveMeta, playing: boolean): Promise<boolean> {
+    const here = this.cloud.local(m.slot); if (!here) return true; this.audio.sfx('event'); const keep = await showSplit(this.ui, this.audio, here, m, !!this.cloud.spare()); if (!keep) { this.snooze = Date.now() + 5 * 60e3; return false; }
+    const r = await this.cloud.settle(m.slot, keep); if (!r.ok) { toast('Could not reach the other save. Nothing was changed.', 'war'); return false; }
+    if (keep === 'there' && m.slot === 'auto' && playing) await this.resumeSlot('auto'); bus.emit('saves', undefined); if (r.parked) toast(`Settled. The other one is in slot ${r.parked}.`); return true;
+  }
+  private async resumeSlot(slot: 'auto') { const s = this.cloud.local(slot); if (s) await this.start(CampaignSim.load(this.geo, s.json), false); }
+  get devices() { return { audio: this.audio, net: this.net, cloud: this.cloud, keep: () => this.game?.keep(true), sync: () => void this.catchUp() }; }
+  private takeLink() { const m = /^#link=([A-Za-z -]{8,24})$/.exec(location.hash); if (!m) return; history.replaceState(null, '', location.pathname + location.search); void acceptLink(this.ui, this.devices, m[1]); }
   inOnlineBattle = false;
   applyVolumes() { this.audio.setVolumes(settings.master, settings.music, settings.sfx); }
   async boot() {
     const ld = showLoading(this.ui); ld.set(.1, 'Unfolding the paper map');
     try { this.geo = await loadGeo(); } catch (e) { ld.set(0, 'The map blew away. Check your connection and reload.'); throw e; }
     ld.set(.7, 'Caulking the wagon'); await document.fonts?.ready; ld.set(1); ld.done();
-    const join = new URLSearchParams(location.search).get('join'); this.title(); if (join) this.online(join);
+    const join = new URLSearchParams(location.search).get('join'); if (join) { this.title(); this.online(join); return; }
+    this.title(); this.takeLink(); void this.catchUp(true);
   }
   title() {
     this.closeTitle?.(); this.audio.music('menu'); this.audio.ambience('wind', .3);
     const api: TitleApi = {
-      audio: this.audio, net: this.net, canContinue: this.saves().length > 0, saves: () => this.saves(),
+      audio: this.audio, net: this.net, saves: () => this.saves(),
       onNew: () => this.newCampaign(), onContinue: () => { const s = this.saves()[0]; if (s) this.loadSlot(s.slot); }, onLoad: s => this.loadSlot(s),
       onCustomBattle: () => this.leaveTitle(async () => { const s = await showCustomBattle(this.ui, this.engine, this.audio); if (s) await this.battle(s, {}); }),
       onDaily: () => this.leaveTitle(() => this.daily()), onOnline: () => this.online(), onLeaderboards: () => { void showLeaderboards(this.ui, this.net, this.audio); },
       onHunt: async () => { this.audio.music('trail'); const r = await playHunt(this.ui, this.audio); this.audio.music('menu'); if (r.score > 0) void this.net.submit('hunt', r.pounds, null, `${r.pounds} lbs shot, ${r.carried} carried`); },
-      onSettings: () => showSettings(this.ui),
+      onSettings: () => showSettings(this.ui), onDevices: () => showDevices(this.ui, this.devices), linked: () => this.cloud.on,
     };
     this.closeTitle = showTitle(this.ui, api, this.engine);
   }
   private async leaveTitle(f: () => Promise<unknown>) { this.closeTitle?.(); this.closeTitle = null; try { await f(); } catch (e) { console.error(e); toast('Something broke an axle: ' + (e as Error).message, 'war'); } finally { if (!this.game) this.title(); } }
-  private newCampaign() { void this.leaveTitle(async () => { const o = await showFactionSelect(this.ui, this.engine, this.audio); if (o) await this.start(CampaignSim.create(this.geo, o), true); }); }
+  private newCampaign() { void this.leaveTitle(async () => { const o = await showFactionSelect(this.ui, this.engine, this.audio); if (!o) return;
+    const old = this.cloud.on ? this.cloud.local('auto') : null; if (old && !await confirmBox(this.ui, 'Start over on every device?', `Your autosave, ${old.label}, will be replaced here and on your linked devices. To keep it, load it first and save it to a slot.`, 'Start the new one', this.audio)) return;
+    await this.start(CampaignSim.create(this.geo, o), true); }); }
   saves() { const out: { slot: string; label: string; at: number }[] = []; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i)!; if (!k.startsWith(SAVE)) continue; const m = JSON.parse(localStorage.getItem(k)!) as { label: string; at: number }; out.push({ slot: k.slice(SAVE.length), label: m.label, at: m.at }); } } catch { /* storage unavailable */ } return out.sort((a, b) => b.at - a.at); }
   loadSlot(slot: string) { void this.leaveTitle(async () => { const raw = localStorage.getItem(SAVE + slot); if (!raw) return; await this.start(CampaignSim.load(this.geo, JSON.parse(raw).json), false); }); }
   async start(sim: CampaignSim, fresh: boolean) {
@@ -93,8 +132,9 @@ export class App {
     finally { ld.done(); hud?.destroy(); if (this.engine.screen === view) this.engine.set(null); else view?.dispose(); this.engine.screen = back; back?.resize?.(innerWidth, innerHeight); }
   }
   writeSave(slot: string, sim: CampaignSim) {
-    const s = sim.state, label = `${FACTION[s.player].short}, turn ${s.turn}`, data = JSON.stringify({ label, at: Date.now(), json: sim.serialize() });
-    try { localStorage.setItem(SAVE + slot, data); return true; } catch { return false; }
+    const s = sim.state, json = sim.serialize(), label = `${FACTION[s.player].short}, turn ${s.turn}`, data = JSON.stringify({ label, at: Date.now(), json });
+    /* nothing happened since: rewriting it would look like progress to the other devices */ if (slot === 'auto' && this.cloud.local('auto')?.json === json) return true;
+    try { localStorage.setItem(SAVE + slot, data); this.cloud.saved(slot); return true; } catch { return false; }
   }
 }
 
@@ -163,6 +203,10 @@ class Campaign implements GameApi {
     finally { this.busy = false; }
     if (this.dead) return; this.mood(); if (this.worthSaving && !this.save('auto') && !this.warned) { this.warned = true; toast('Autosave failed. This browser is out of storage or blocking it.', 'war'); } this.after();
   }
+  /** put the game in the autosave between turns, when somebody may be about to pick it up elsewhere */ keep(always = false) { if (!this.busy && !this.dead && this.worthSaving && (always || this.app.cloud.on)) this.save('auto'); }
+  matches(s: LocalSave) { return !this.busy && this.sim.serialize() === s.json; }
+  openDevices() { showDevices(this.app.ui, this.app.devices); }
+  cloudNote() { return cloudNote(this.app.cloud); }
   save(slot: string) { return this.app.writeSave(slot, this.sim); }
   saves() { return this.app.saves(); }
   async load(slot: string) { const raw = localStorage.getItem(SAVE + slot); if (!raw) return; await this.app.start(CampaignSim.load(this.app.geo, JSON.parse(raw).json), false); }

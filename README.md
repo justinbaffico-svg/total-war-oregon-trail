@@ -21,6 +21,7 @@ Pick a faction, name your wagon party, conquer the West on a turn-based 3D map b
 - **Battles:** formations, morale, flanking, walls, engines, weather. Press **F** to take command in third person.
 - **The Trail:** 101 events, river crossings, hunting, dysentery, and tombstones you write yourself.
 - **Online:** 1v1 battles with room codes or ranked quick match, a daily challenge, and leaderboards.
+- **Switch device:** link a phone and a computer with a QR code and carry one campaign back and forth. No account.
 
 All models, art, music and sound are generated in code. There are no asset files except the map data.
 
@@ -39,7 +40,7 @@ npm test
 npm run deploy   # typecheck, tests, build, wrangler deploy
 ```
 
-Cloudflare Worker with static assets and three Durable Objects (`Room`, `Lobby`, `Board`). No secrets, no external database.
+Cloudflare Worker with static assets and four Durable Objects (`Room`, `Lobby`, `Board`, `Vault`). No secrets, no external database.
 
 ## Layout
 
@@ -51,7 +52,7 @@ Cloudflare Worker with static assets and three Durable Objects (`Room`, `Lobby`,
 | `src/campaign/` `src/battle/` | `sim/` is headless and tested, `view/` is Three.js |
 | `src/models/` `src/portraits/` `src/audio/` | Procedural 3D, 2D and sound |
 | `src/oregon/` | Trail events and minigames |
-| `src/net/` `src/online/` `server/` | Multiplayer and leaderboards |
+| `src/net/` `src/online/` `server/` | Multiplayer, leaderboards, and saves shared between linked devices (`net/cloud.ts`, `server/vault.ts`) |
 | `tools/build-geo.py` | Rebuilds the map from public-domain data |
 
 ## Credits
