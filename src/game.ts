@@ -34,8 +34,8 @@ export class App {
     bus.on('settings', () => { this.applyVolumes(); this.engine.resize(); });
     document.addEventListener('visibilitychange', () => { this.engine.paused = document.hidden && !this.inOnlineBattle; });
     /* linked devices: hand the game over when this one is put down, look for news when it is picked up */
-    let last = 0, idle = 0; const look = () => { if (document.hidden || Date.now() - last < 4000) return; last = Date.now(); void this.catchUp(); };
-    document.addEventListener('visibilitychange', () => { if (document.hidden) this.game?.keep(); else look(); }); addEventListener('focus', look); addEventListener('online', look); addEventListener('pagehide', () => this.game?.keep()); setInterval(look, 60e3);
+    let last = 0, idle = 0, again = 0; const look = () => { clearTimeout(again); if (document.hidden) return; const rest = 4000 - (Date.now() - last); /* too soon or still talking: later, never not at all */ if (rest > 0 || this.asking) { again = window.setTimeout(look, Math.max(rest, 1000)); return; } last = Date.now(); void this.catchUp(); };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.game?.keep(); else look(); }); addEventListener('focus', look); addEventListener('online', look); addEventListener('pagehide', () => this.game?.keep()); setInterval(look, 30e3);
     addEventListener('hashchange', () => { if (this.closeTitle) this.takeLink(); });
     bus.on('stateChanged', () => { clearTimeout(idle); if (this.cloud.on) idle = window.setTimeout(() => this.game?.keep(), 12e3); });
     this.cloud.onChange = () => { if (this.closeTitle) bus.emit('saves', undefined); }; this.cloud.onConflict = () => void this.catchUp();
