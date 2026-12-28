@@ -1,0 +1,3 @@
+#!/bin/bash
+# review.sh file.mp4 : one frame per second as contact sheets full-1.jpg, full-2.jpg ...
+cd "$(dirname "$0")/../../.shots/trailer"; rm -f full-*.jpg; ffmpeg -y -loglevel error -ss 0.5 -i "$1" -vf "fps=1,scale=480:-1,tile=4x8" full-%d.jpg; ls full-*.jpg

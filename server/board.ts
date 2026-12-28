@@ -1,12 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { BoardId, FactionId, ScoreRow } from '../src/core/types';
-import { BOARDS, ELO_START, SCORE_CAP, cleanName, cleanText, dayOk, eloDelta, isDay, isFaction } from '../src/net/shared';
+import { BOARDS, ELO_START, LINK_LEN, LINK_MS, MAX_DEVICES, RECOVERY_LEN, SCORE_CAP, cleanLink, cleanName, cleanText, dayOk, eloDelta, isDay, isFaction, makeCode } from '../src/net/shared';
 import { dailyChallenge, maxScore } from '../src/online/rules';
-import { denied, type Deny, type Env, type Limit, type Player } from './env';
+import { denied, rnd, type Deny, type Env, type Limit, type Player } from './env';
 
 const HOUR = 3600e3, PAPERS = 'Your papers are not in order.';
 /** [max events, window ms] per key. Counters live in memory: a restart forgives everybody, which is fine. */
-const LIMITS: Record<Limit, [number, number]> = { score: [40, HOUR], player: [60, HOUR], room: [30, HOUR], ws: [90, 60e3], read: [240, 60e3], register: [20, HOUR] };
+const LIMITS: Record<Limit, [number, number]> = { score: [40, HOUR], player: [60, HOUR], room: [30, HOUR], ws: [90, 60e3], read: [240, 60e3], register: [20, HOUR], link: [40, HOUR], use: [30, HOUR], save: [1500, HOUR] };
 /** new players per hour from everywhere put together: a ceiling on how fast the table can grow */
 const REGISTER_ALL = 3000;
 const enc = new TextEncoder();
@@ -26,7 +26,11 @@ export class Board extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS scores(board TEXT NOT NULL, day TEXT NOT NULL, player TEXT NOT NULL, name TEXT NOT NULL, faction TEXT, score INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(board, day, player));
         CREATE INDEX IF NOT EXISTS scores_top ON scores(board, day, score DESC, at);
         CREATE TABLE IF NOT EXISTS matches(id TEXT PRIMARY KEY, a TEXT NOT NULL, b TEXT NOT NULL, winner INTEGER NOT NULL, faction_a TEXT, faction_b TEXT, at INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS matches_at ON matches(at);`);
+        CREATE INDEX IF NOT EXISTS matches_at ON matches(at);
+        CREATE TABLE IF NOT EXISTS devices(token TEXT PRIMARY KEY, player TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS devices_player ON devices(player);
+        CREATE TABLE IF NOT EXISTS links(code TEXT PRIMARY KEY, player TEXT NOT NULL, kind TEXT NOT NULL, until INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS links_player ON links(player, kind);`);
       try { this.sql.exec('ALTER TABLE matches ADD COLUMN res TEXT'); } catch { /* already there */ }
       const s = await ctx.storage.get<string>('salt'); this.salt = s ?? crypto.randomUUID() + crypto.randomUUID(); if (!s) await ctx.storage.put('salt', this.salt);
     });
@@ -44,15 +48,42 @@ export class Board extends DurableObject<Env> {
 
   /** First contact registers the id with its token; afterwards the token must match. Updates the name when a valid one is given. */
   async auth(id: unknown, token: unknown, name: unknown, ipKey: string | null): Promise<Player | Deny> {
-    if (typeof id !== 'string' || typeof token !== 'string' || !/^[a-f0-9]{16,40}$/.test(id) || !/^[a-f0-9]{32,80}$/.test(token)) return { deny: PAPERS };
+    if (typeof id !== 'string' || typeof token !== 'string' || !/^[a-f0-9]{16,40}$/.test(id) || !/^[a-f0-9]{32,80}$/.test(token)) return { deny: PAPERS, papers: true };
     const hash = await sha(token), clean = cleanName(name), row = this.sql.exec<{ token: string; name: string; elo: number; w: number; l: number }>('SELECT token, name, elo, w, l FROM players WHERE id = ?', id).toArray()[0];
     if (!row) {
       /* every door leads here, so this is the one place that can stop somebody minting players */
       if (!ipKey || ipKey !== 'local' && !this.count('register:' + ipKey, LIMITS.register) || !this.count('register:*', [REGISTER_ALL, HOUR])) return { deny: 'Too many new arrivals from your direction. Try again in an hour.' };
       const n = clean ?? 'Unnamed Settler'; this.sql.exec('INSERT INTO players(id, token, name, at) VALUES(?, ?, ?, ?)', id, hash, n, Date.now()); return { id, name: n, elo: ELO_START, w: 0, l: 0 }; }
-    if (row.token !== hash) return { deny: PAPERS };
+    if (row.token !== hash && !this.sql.exec('SELECT 1 FROM devices WHERE token = ? AND player = ?', hash, id).toArray().length) return { deny: PAPERS, papers: true };
     if (clean && clean !== row.name) { this.sql.exec('UPDATE players SET name = ? WHERE id = ?', clean, id); this.sql.exec('UPDATE scores SET name = ? WHERE player = ?', clean, id); row.name = clean; }
     return { id, name: row.name, elo: row.elo, w: row.w, l: row.l };
+  }
+
+  /* ── linked devices: every device holds its own token for the same player, so no secret is ever copied from one to another ── */
+  devices(id: string): string[] { return this.sql.exec<{ name: string }>('SELECT name FROM devices WHERE player = ? ORDER BY at', id).toArray().map(r => r.name); }
+  /** A code another device can trade for its own token. Asking again voids the previous one of that kind. Only a hash is kept. */
+  async mintLink(id: string, token: string, name: unknown, ipKey: string | null, recovery: boolean): Promise<{ ok: true; code: string; until: number } | (Deny & { ok: false })> {
+    const p = await this.auth(id, token, name, ipKey); if (denied(p)) return { ok: false, ...p };
+    const kind = recovery ? 'recovery' : 'pair', code = makeCode(rnd, recovery ? RECOVERY_LEN : LINK_LEN), hash = await sha(code), now = Date.now(), until = recovery ? Number.MAX_SAFE_INTEGER : now + LINK_MS;
+    this.sql.exec('DELETE FROM links WHERE (player = ? AND kind = ?) OR until < ?', p.id, kind, now); this.sql.exec('INSERT INTO links(code, player, kind, until) VALUES(?, ?, ?, ?)', hash, p.id, kind, until); return { ok: true, code, until };
+  }
+  async useLink(raw: unknown, token: unknown, device: unknown): Promise<{ ok: true; id: string; name: string } | { ok: false; reason: string }> {
+    const code = cleanLink(raw), bad = { ok: false as const, reason: 'That code is wrong, used or expired. Get a fresh one from your other device.' }; if (!code) return bad;
+    if (typeof token !== 'string' || !/^[a-f0-9]{32,80}$/.test(token)) return { ok: false, reason: PAPERS };
+    const hash = await sha(code), mine = await sha(token), l = this.sql.exec<{ player: string; kind: string; until: number }>('SELECT player, kind, until FROM links WHERE code = ?', hash).toArray()[0]; if (!l || l.until < Date.now()) return bad;
+    const p = this.sql.exec<{ name: string; token: string }>('SELECT name, token FROM players WHERE id = ?', l.player).toArray()[0]; if (!p) return bad;
+    if (p.token === mine || this.sql.exec('SELECT 1 FROM devices WHERE token = ?', mine).toArray().length) return { ok: false, reason: PAPERS };
+    if (this.devices(l.player).length + 1 >= MAX_DEVICES) return { ok: false, reason: `${MAX_DEVICES} devices is the limit. Unlink some first.` };
+    if (l.kind === 'pair') this.sql.exec('DELETE FROM links WHERE code = ?', hash);
+    this.sql.exec('INSERT INTO devices(token, player, name, at) VALUES(?, ?, ?, ?)', mine, l.player, cleanText(device, 24) || 'Another device', Date.now()); return { ok: true, id: l.player, name: p.name };
+  }
+  /** others: everybody else loses access, and so does every outstanding code. Otherwise this device walks away. `left` = this token no longer opens anything. */
+  async dropLink(id: string, token: string, ipKey: string | null, others: boolean): Promise<{ ok: true; left: boolean } | (Deny & { ok: false })> {
+    const p = await this.auth(id, token, null, ipKey); if (denied(p)) return { ok: false, ...p }; const hash = await sha(token);
+    if (others) { this.sql.exec('UPDATE players SET token = ? WHERE id = ?', hash, id); this.sql.exec('DELETE FROM devices WHERE player = ?', id); this.sql.exec('DELETE FROM links WHERE player = ?', id); return { ok: true, left: false }; }
+    if (this.sql.exec<{ token: string }>('SELECT token FROM players WHERE id = ?', id).one().token !== hash) { this.sql.exec('DELETE FROM devices WHERE token = ?', hash); return { ok: true, left: true }; }
+    const heir = this.sql.exec<{ token: string }>('SELECT token FROM devices WHERE player = ? ORDER BY at DESC LIMIT 1', id).toArray()[0]; if (!heir) return { ok: true, left: false };
+    this.sql.exec('UPDATE players SET token = ? WHERE id = ?', heir.token, id); this.sql.exec('DELETE FROM devices WHERE token = ?', heir.token); return { ok: true, left: true };
   }
 
   async submit(b: Record<string, unknown>, ipKey: string | null): Promise<{ ok: boolean; rank?: number; best?: number; reason?: string }> {

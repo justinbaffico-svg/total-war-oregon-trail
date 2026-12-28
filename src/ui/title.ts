@@ -1,5 +1,6 @@
 import type { Engine } from '@/core/engine';
 import type { TitleApi } from '@/core/types';
+import { bus } from '@/core/bus';
 import { board, btn, h, ico, tip } from './common';
 import { TitleScene } from './titleScene';
 
@@ -18,7 +19,7 @@ ${cut('TRAIL', 10, 362, 192, 476)}
 
 export function showTitle(root: HTMLElement, api: TitleApi, engine?: Engine): () => void {
   let scene: TitleScene | null = null; try { if (engine) engine.set(scene = new TitleScene(engine)); } catch (e) { console.error('title scene', e); }
-  const saves = api.saves(), last = saves[0], go = (f: () => void) => () => { api.audio.sfx('click'); f(); };
+  const go = (f: () => void) => () => { api.audio.sfx('click'); f(); };
   const plank = (label: string, note: string, f: () => void, cls = '') => h('button.plank', { type: 'button', class: cls, onclick: go(f), onpointerenter: () => api.audio.sfx('hover', { vol: .4 }) }, h('span.pl-t', null, label), h('span.pl-n', null, note));
   const callsign = h('span.lp-num'), plateText = (t: string) => { callsign.textContent = t; callsign.style.setProperty('--n', String(Math.max(7, t.length))); }; plateText(api.net.callsign || 'Pick a name');
   const edit = () => {
@@ -27,17 +28,27 @@ export function showTitle(root: HTMLElement, api: TitleApi, engine?: Engine): ()
     const b = board(root, { title: 'Your callsign', cls: 'narrow', modal: true, audio: api.audio, body: h('form', { onsubmit: (e: Event) => { e.preventDefault(); save(); } }, h('p.lead', null, 'This goes on leaderboards and in front of the people you beat.'), input), foot: btn('Save callsign', save, { cls: 'btn-primary' }) }); input.focus(); input.select();
   };
   const load = () => { const b = board(root, { title: 'Load a campaign', icon: 'save', cls: 'mid', modal: true, audio: api.audio, body: h('ul.slots', null, api.saves().map(s => h('li', null, h('button.slot', { type: 'button', onclick: () => { b.close(); api.onLoad(s.slot); } }, h('b', null, s.label), h('span', null, `${s.slot === 'auto' ? 'Autosave' : 'Slot ' + s.slot}, ${new Date(s.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`))))) }); };
+  const nav = h('nav.planks', { 'aria-label': 'Main menu' });
+  /* drawn again when a campaign arrives from another device */
+  const draw = () => {
+    const saves = api.saves(), last = saves[0]; const old = document.activeElement?.closest('.plank')?.querySelector('.pl-t')?.textContent;
+    nav.replaceChildren(...[
+      last ? plank('Continue', last.label, api.onContinue, 'go') : null,
+      plank('New campaign', '2,170 miles to go', api.onNew, last ? 'wide' : 'go'),
+      plank('Custom battle', 'Your fight, your rules', api.onCustomBattle), plank('Play online', 'One on one', api.onOnline),
+      plank('Daily challenge', 'Same battle for everyone', api.onDaily), plank('Go hunting', 'Shoot 1,200 lbs, carry 100', api.onHunt),
+      plank('Leaderboards', 'Names to resent', api.onLeaderboards), last ? plank('Load', `${saves.length} saved`, load) : null,
+      plank('Settings', 'Sound, picture, knees', api.onSettings), plank('Switch device', api.linked() ? 'Linked. Saves are shared' : 'Computer to phone and back', api.onDevices, last ? '' : 'wide'),
+    ].filter(x => !!x)); plateText(api.net.callsign || 'Pick a name');
+    if (old) for (const b of nav.querySelectorAll<HTMLElement>('.plank')) if (b.querySelector('.pl-t')?.textContent === old) { b.focus({ preventScroll: true }); break; }
+  };
+  draw(); const off = bus.on('saves', draw);
   const el = h('div.title.own', null,
     h('main.monument', null, h('i.post.l'), h('i.post.r'),
       h('header.sign.marquee', null, h('h1', { html: logoSVG() }), h('p.marquee-line', null, 'The servers went down on a Tuesday. Society lasted eleven days.')),
-      h('nav.planks', { 'aria-label': 'Main menu' },
-        api.canContinue && last ? plank('Continue', last.label, api.onContinue, 'go') : null,
-        plank('New campaign', '2,170 miles to go', api.onNew, api.canContinue ? 'wide' : 'go'),
-        plank('Custom battle', 'Your fight, your rules', api.onCustomBattle), plank('Play online', 'One on one', api.onOnline),
-        plank('Daily challenge', 'Same battle for everyone', api.onDaily), plank('Go hunting', 'Shoot 1,200 lbs, carry 100', api.onHunt),
-        plank('Leaderboards', 'Names to resent', api.onLeaderboards), api.canContinue ? plank('Load', `${saves.length} saved`, load) : null, plank('Settings', 'Sound, picture, knees', api.onSettings, api.canContinue ? 'wide' : ''))),
+      nav),
     tip(h('button.plate', { type: 'button', onclick: edit, 'aria-label': `Callsign ${api.net.callsign}. Change it.` }, h('span.lp-top', null, 'Oregon Trail'), callsign, h('span.lp-bot', null, 'Click to change your callsign')), 'Your callsign, as seen on leaderboards'),
     h('footer.fine', null, h('p', null, 'An unofficial fan parody. Not affiliated with any game publisher, church, zone, HOA, or potato.'), h('p', null, 'Map data: NASA Blue Marble, Natural Earth, Mapzen/AWS terrain tiles.')));
   root.append(el); let closed = false;
-  return () => { if (closed) return; closed = true; el.remove(); if (engine && scene && engine.screen === scene) engine.set(null); };
+  return () => { if (closed) return; closed = true; off(); el.remove(); if (engine && scene && engine.screen === scene) engine.set(null); };
 }
