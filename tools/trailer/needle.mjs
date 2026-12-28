@@ -1,0 +1,12 @@
+/** The centrepiece: Portland besieges the CHAZ. export stage(); run with "scout" for stills. */
+import { browser, open, run, still } from './rig.mjs'; import { readFileSync } from 'node:fs'; export const dir = readFileSync(new URL('./director.js', import.meta.url), 'utf8');
+export const A = ['stumptown', ['blue_hairs', 'lumbersexuals', 'lumbersexuals', 'barista_line', 'barista_line', 'blue_hairs', 'community_theater', 'community_theater', 'lumbersexuals', 'tall_bikes', 'tall_bikes', 'roller_derby', 'kombucha_bombers', 'indie_archers', 'food_cart_pod', 'espresso_engine', 'espresso_engine', 'espresso_engine']];
+export const B = ['chaz', ['steering_committee', 'umbrella_phalanx', 'umbrella_phalanx', 'black_bloc', 'black_bloc', 'black_bloc', 'picket_line', 'picket_line', 'e_scooter_swarm', 'molotov_mixologists', 'molotov_mixologists', 'leafblower_brigade', 'street_medics', 'art_bus', 'sound_system', 'sound_system']];
+export const OV = { siege: { walls: 3, size: 4, arch: 'autonomous', landmark: 'needle' }, biome: 'rainforest', hour: 18.6, weather: 'clear', seed: 5, month: 9 };
+export async function stage(p, ov = {}) { await p.evaluate(dir); return p.evaluate(([a, b, o]) => D.battle(a, b, o), [A, B, { ...OV, ...ov }]); }
+if (process.argv[1].endsWith('needle.mjs')) {
+  const b = await browser(); await Promise.all([['gold', {}], ['rain', { weather: 'rain', hour: 16 }], ['night', { hour: 20.6 }]].map(async ([n, ov]) => {
+    const p = await open(b); await stage(p, ov); await p.evaluate(() => { D.clean(true); D.cam(-70, 24, -250, 0, 14, 60, 42); }); await run(p, .5); await still(p, 'n-' + n + '-wide'); await p.evaluate(() => { D.begin(); D.cam(10, 3, -150, 0, 14, 60, 50); }); await run(p, .3); await still(p, 'n-' + n + '-low');
+    for (const t of n === 'gold' ? [30, 60, 90, 120, 150, 180] : [90, 150]) { const r = await p.evaluate(t => { D.ff(t - s.time); const f = s.units.filter(u => u.state === 'fighting'); return [s.time, f.map(u => [u.index, u.def.id, Math.round(u.x), Math.round(u.z), u.alive]), s.field.walls.filter(w => w.broken).map(w => [w.id, Math.round((w.ax + w.bx) / 2), Math.round((w.az + w.bz) / 2)]), s.balance]; }, t); if (n === 'gold') console.log(JSON.stringify(r)); await p.evaluate(() => { const f = s.units.filter(u => u.state === 'fighting' && u.def.cat !== 'siege')[0] ?? s.units[2]; D.cam(f.x - 14, 7, f.z - 20, f.x, 3, f.z + 12, 48); }); await run(p, .5); await still(p, `n-${n}-t${t}`); }
+    await p.context().close(); })); await b.close();
+}

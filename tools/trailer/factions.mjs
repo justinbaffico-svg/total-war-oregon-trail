@@ -1,0 +1,21 @@
+/** Two-second faction intros: the signature unit running at the camera in home terrain. node factions.mjs scout|shoot [ids] */
+import { browser, open, run, still, shot } from './rig.mjs'; import { readFileSync } from 'node:fs';
+const dir = readFileSync(new URL('./director.js', import.meta.url), 'utf8');
+export const F = {
+  /* second angles for the home teams */
+  chaz2: { f: 'chaz', u: ['black_bloc', 'black_bloc', 'e_scooter_swarm', 'umbrella_phalanx'], lead: 0, ov: { biome: 'rainforest', hour: 20.4, seed: 5 }, cam: [-2, 1.2, 6.4, .6, 1.4, 0, 46] },
+  stumptown2: { f: 'stumptown', u: ['blue_hairs', 'blue_hairs', 'roller_derby', 'lumbersexuals'], lead: 0, ov: { biome: 'rainforest', hour: 17.8, seed: 9, month: 9 }, cam: [-2.2, 1.2, 6.6, .6, 1.5, 0, 46] },
+  deseret: { u: ['casserole_guard', 'casserole_guard', 'bicycle_elders', 'ward_militia', 'ward_militia', 'temple_square_choir'], lead: 0, ov: { biome: 'redrock', hour: 17.4, seed: 21 }, cam: [-2.2, 1.5, 7.5, .6, 1.35, 0, 44] },
+  chaz: { u: ['umbrella_phalanx', 'black_bloc', 'black_bloc', 'art_bus', 'picket_line'], lead: 0, ov: { biome: 'rainforest', hour: 16, weather: 'rain', seed: 5 }, cam: [2.2, 1.15, 6.6, -.7, 1.45, 0, 46] },
+  dads: { u: ['mower_cavalry', 'mower_cavalry', 'grill_sergeants', 'cargo_shorts', 'cargo_shorts'], lead: 0, ov: { biome: 'farmland', hour: 17.6, seed: 5 }, cam: [-3, 1.05, 9, .8, 1.1, 0, 44] },
+  stumptown: { u: ['tall_bikes', 'roller_derby', 'lumbersexuals', 'blue_hairs', 'blue_hairs'], lead: 0, ov: { biome: 'rainforest', hour: 17.8, seed: 5, month: 9 }, cam: [3.2, 1.2, 10, -.6, 2.1, 0, 46] },
+  tech: { u: ['onewheel_lancers', 'robotaxi', 'vest_guard', 'unpaid_interns', 'laser_pointers'], lead: 0, ov: { biome: 'coast', hour: 18.4, seed: 4 }, cam: [-2.6, 1.1, 8.5, .6, 1.5, 0, 44] },
+  bigsky: { u: ['bison_riders', 'grizzly', 'ranch_hands', 'last_best_guard', 'ranch_hands'], lead: 0, ov: { biome: 'plains', hour: 18.2, seed: 8, elevation: 1200 }, cam: [3, 1.1, 11, -.6, 1.8, 0, 44] },
+  highcmd: { u: ['fourteener_goats', 'snowcat', 'snowboard_bros', 'ski_patrol', 'trail_crew'], lead: 0, ov: { biome: 'alpine', hour: 10, weather: 'snow', month: 0, elevation: 2900, seed: 3 }, cam: [-2.8, 1.1, 9.5, .6, 1.7, 0, 44] },
+  house: { u: ['elvi', 'elvi', 'showgirl_dragoons', 'party_limo', 'pit_bosses'], lead: 0, ov: { biome: 'desert', hour: 19.6, seed: 6 }, cam: [1.8, 1.2, 7, -.4, 1.45, 0, 44] },
+};
+export async function stage(p, f) { const d = F[f]; await p.evaluate(dir); await p.evaluate(([f, d]) => D.battle([d.f ?? f, d.u], ['wild', ['squatters', 'squatters']], d.ov), [f, d]); await p.evaluate(d => { D.clean(true); D.begin([false, false]); const L = D.u(d.lead); window.L = L; const mine = s.units.filter(u => u.side === 0); for (const u of mine) s.order({ t: 'move', units: [u.index], x: u.x, z: u.z + 200, facing: 0, run: true }, 0); D.ff(5); D.track = (off, dz) => { const S = s.soldiers, A = v.army; let x = 0, z = -1e9, n = 0; for (let i = L.first; i < L.first + L.count; i++) if (S.hp[i] > 0) { x += A.x[i]; z = Math.max(z, A.z[i]); n++; } x /= n; D.zz = D.zz === undefined ? z : D.zz + (z - D.zz) * .12; const [a, h, b, tx, th, tz, fov] = off; D.cam(x + a, h, D.zz + b + dz, x + tx, th, D.zz + tz, fov); }; }, d); }
+if (process.argv[1].endsWith('factions.mjs')) {
+  const [, , mode, ...ids] = process.argv.filter(a => a !== '--draft'), b = await browser(), list = ids.length ? ids : Object.keys(F), work = [...list];
+  await Promise.all([0, 1, 2].map(async () => { while (work.length) { const f = work.shift(), p = await open(b, process.argv.includes('--draft') ? { quality: 'medium', ss: 1 } : {}), d = F[f]; await stage(p, f); const per = `D.track(${JSON.stringify(d.cam)}, -t*1.1)`; if (mode === 'scout') { await p.evaluate(c => { window.__q = c; const go = () => { D.track(c, 0); }; const u = v.cam; D.track(c, 0); }, d.cam); for (let i = 0; i < 40; i++) { await p.evaluate(c => { D.track(c, 0); }, d.cam); await run(p, 1 / 60); } await still(p, 'f-' + f); } else { await p.evaluate(c => { __vc.start(); for (let i = 0; i < 40; i++) { D.track(c, 0); __vc.step(1000 / 60); } }, d.cam); await shot(p, 'fac-' + f, 2.6, { per }); } await p.context().close(); } })); await b.close();
+}
